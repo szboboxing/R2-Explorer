@@ -28,3 +28,17 @@ jobs:
           apiToken: ${{ secrets.CF_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: dav
+      - name: Set WebDAV credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DAV_USERNAME: ${{ secrets.DAV_USERNAME }}
+          DAV_PASSWORD: ${{ secrets.DAV_PASSWORD }}
+        run: |
+          cd dav
+          if [ -z "$DAV_USERNAME" ] || [ -z "$DAV_PASSWORD" ]; then
+            echo "::error::DAV_USERNAME / DAV_PASSWORD secrets are not set."
+            exit 1
+          fi
+          printf '%s' "$DAV_USERNAME" | npx wrangler secret put USERNAME
+          printf '%s' "$DAV_PASSWORD" | npx wrangler secret put PASSWORD
