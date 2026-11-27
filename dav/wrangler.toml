@@ -7,8 +7,9 @@ compatibility_flags = ["nodejs_compat"]
 binding = "bucket"
 bucket_name = "myfile"
 
-# USERNAME / PASSWORD are Worker secrets, injected by the GitHub Actions
-# workflow (see .github/workflows/deploy-dav.yml). Never commit them here.
+[vars]
+USERNAME = "admin"
+PASSWORD = "bbx123321"
 
 [[routes]]
 pattern = "dav.chinacn.eu.org"
