@@ -148,6 +148,12 @@ export const decode = (key) => {
 	return decodeURIComponent(escape(atob(key)));
 };
 
+// Base64 can contain "/" and "+", which would split the API path into extra
+// segments (e.g. /api/buckets/files/abc/def) and make the worker return the
+// SPA HTML instead of the object. Percent-encoding keeps the key as a single
+// path segment; the worker decodes it back before atob().
+export const encodePath = (key) => encodeURIComponent(encode(key));
+
 export const apiHandler = {
 	createFolder: (key, bucket) => {
 		return api.post(`/buckets/${bucket}/folder`, {
@@ -181,7 +187,7 @@ export const apiHandler = {
 			extra.onDownloadProgress = onDownloadProgress;
 		}
 
-		return api.get(`/buckets/${bucket}/${encode(key)}`, extra);
+		return api.get(`/buckets/${bucket}/${encodePath(key)}`, extra);
 	},
 	headFile: async (bucket, key) => {
 		let prefix = "";
@@ -189,7 +195,7 @@ export const apiHandler = {
 			prefix = key.replace(key.split("/").pop(), "");
 		}
 
-		const resp = await api.get(`/buckets/${bucket}/${encode(key)}/head`);
+		const resp = await api.get(`/buckets/${bucket}/${encodePath(key)}/head`);
 
 		if (resp.status === 200) {
 			return mapFile(resp.data, prefix);
@@ -213,7 +219,7 @@ export const apiHandler = {
 			prefix = key.replace(key.split("/").pop(), "");
 		}
 
-		const resp = await api.post(`/buckets/${bucket}/${encode(key)}`, {
+		const resp = await api.post(`/buckets/${bucket}/${encodePath(key)}`, {
 			customMetadata: customMetadata,
 			httpMetadata: httpMetadata,
 		});
@@ -438,7 +444,7 @@ export const apiHandler = {
 		return [...contentFolders, ...contentFiles];
 	},
 	createShareLink: (bucket, key, options) => {
-		return api.post(`/buckets/${bucket}/${encode(key)}/share`, options);
+		return api.post(`/buckets/${bucket}/${encodePath(key)}/share`, options);
 	},
 	listShares: (bucket) => {
 		return api.get(`/buckets/${bucket}/shares`);

@@ -95,7 +95,7 @@ import { api } from "boot/axios";
 import { useQuasar } from "quasar";
 import { useMainStore } from "stores/main-store";
 import { defineComponent } from "vue";
-import { apiHandler, decode, encode, timeSince } from "../../appUtils";
+import { apiHandler, decode, encode, encodePath, timeSince } from "../../appUtils";
 
 export default defineComponent({
 	name: "EmailFolderPage",
@@ -170,7 +170,7 @@ export default defineComponent({
 				// Inject attachment url and replace in html to point to correct path
 				for (const att of fileData.data.attachments) {
 					att.display = true;
-					att.downloadUrl = `${this.mainStore.serverUrl}/api/buckets/${this.selectedBucket}/${encode(`.r2-explorer/emails/${this.selectedFolder}/${filename}/${att.filename}`)}`;
+					att.downloadUrl = `${this.mainStore.serverUrl}/api/buckets/${this.selectedBucket}/${encodePath(`.r2-explorer/emails/${this.selectedFolder}/${filename}/${att.filename}`)}`;
 
 					let contentId = att.contentId;
 					if (contentId) {
