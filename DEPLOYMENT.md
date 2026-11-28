@@ -5,7 +5,7 @@
 | 服务 | 域名 | 说明 |
 | --- | --- | --- |
 | MyFile 网盘 | `https://myfile.chinacn.eu.org` | 网盘主界面（中文），支持图片/docx/PDF 预览、文件管理、分享 |
-| WebDAV | `https://dav.chinacn.eu.org` | 独立 WebDAV 服务（账号 `admin` / 密码 `bbx123321`），供手机/电脑 DAV 客户端挂载 |
+| WebDAV | `https://dav.chinacn.eu.org` | 独立 WebDAV 服务（账号 `admin` / 密码 `bbx******`），供手机/电脑 DAV 客户端挂载 |
 
 ## 一、架构
 
