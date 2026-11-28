@@ -57,7 +57,7 @@
           </template>
 
           <template v-else-if="type === 'pdf'">
-            <pdf-viewer :pdfUrl="fileData" />
+            <iframe :src="fileData" class="pdf-frame" title="PDF"></iframe>
           </template>
 
           <template v-else-if="type === 'image'">
@@ -159,7 +159,6 @@
 
 <script>
 import EmailViewer from "components/preview/EmailViewer.vue";
-import PdfViewer from "components/preview/PdfViewer.vue";
 import LogGz from "components/preview/logGz.vue";
 import { useQuasar } from "quasar";
 import {
@@ -173,7 +172,6 @@ import { parseMarkdown } from "src/parsers/markdown";
 export default {
 	components: {
 		LogGz,
-		PdfViewer,
 		EmailViewer,
 	},
 	data: () => ({
@@ -635,6 +633,13 @@ export default {
   padding: 8px;
   overflow: auto;
   background: #f5f5f5;
+}
+
+.pdf-frame {
+  width: 100%;
+  height: 100%;
+  min-height: 70vh;
+  border: 0;
 }
 
 .docx-viewer {
