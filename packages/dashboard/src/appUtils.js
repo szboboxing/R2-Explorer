@@ -3,21 +3,50 @@ import { useMainStore } from "stores/main-store";
 
 export const ROOT_FOLDER = "IA=="; // IA== is a space
 
+// Map a file name to a Material icon + colour so the list shows a meaningful
+// icon per file type instead of one generic icon for everything.
+const FILE_ICON_RULES = [
+	{ exts: ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "heic"], icon: "image", color: "purple" },
+	{ exts: ["pdf"], icon: "picture_as_pdf", color: "red" },
+	{ exts: ["doc", "docx", "rtf", "odt"], icon: "description", color: "blue" },
+	{ exts: ["xls", "xlsx", "csv", "ods"], icon: "table_chart", color: "green" },
+	{ exts: ["ppt", "pptx", "odp"], icon: "slideshow", color: "orange" },
+	{ exts: ["txt", "md", "log"], icon: "article", color: "grey" },
+	{ exts: ["json", "xml", "yml", "yaml", "js", "ts", "css", "html", "htm", "sh", "py", "java", "go", "rs", "c", "cpp", "php"], icon: "code", color: "indigo" },
+	{ exts: ["zip", "rar", "7z", "tar", "gz", "bz2", "xz"], icon: "folder_zip", color: "brown" },
+	{ exts: ["mp3", "wav", "flac", "aac", "m4a", "ogg", "opus"], icon: "audiotrack", color: "teal" },
+	{ exts: ["mp4", "mov", "mkv", "webm", "avi", "flv", "wmv", "m4v"], icon: "movie", color: "pink" },
+	{ exts: ["eml", "msg"], icon: "email", color: "cyan" },
+	{ exts: ["apk", "exe", "msi", "dmg", "pkg", "deb", "rpm"], icon: "apps", color: "blue-grey" },
+];
+
+function iconForFilename(name) {
+	const extension = (name.split(".").pop() || "").toLowerCase();
+	for (const rule of FILE_ICON_RULES) {
+		if (rule.exts.includes(extension)) {
+			return { icon: rule.icon, color: rule.color };
+		}
+	}
+	return { icon: "insert_drive_file", color: "grey" };
+}
+
 function mapFile(obj, prefix) {
 	const date = new Date(obj.uploaded);
+	const name = obj.key.replace(prefix, "");
+	const { icon, color } = iconForFilename(name);
 
 	return {
 		...obj,
 		hash: encode(obj.key),
 		nameHash: encode(obj.key.replace(prefix, "")),
-		name: obj.key.replace(prefix, ""),
+		name,
 		lastModified: timeSince(date),
 		timestamp: date.getTime(),
 		size: bytesToSize(obj.size),
 		sizeRaw: obj.size,
 		type: "file",
-		icon: "article",
-		color: "grey",
+		icon,
+		color,
 	};
 }
 
@@ -140,7 +169,8 @@ export const apiHandler = {
 		const extra = {};
 		if (
 			previewConfig.downloadType === "objectUrl" ||
-			previewConfig.downloadType === "blob"
+			previewConfig.downloadType === "blob" ||
+			previewConfig.downloadType === "arraybuffer"
 		) {
 			extra.responseType = "arraybuffer";
 		}

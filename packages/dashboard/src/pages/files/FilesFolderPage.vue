@@ -1,7 +1,7 @@
 <template>
   <q-page class="">
     <div class="q-pa-md" ref="pageContainer" @scroll="handleScroll" style="height: 100vh; overflow-y: auto;">
-      <div class="flex items-center q-mb-sm">
+      <div class="flex items-center q-mb-sm file-toolbar">
         <q-breadcrumbs class="col">
           <q-breadcrumbs-el style="cursor: pointer" v-for="obj in breadcrumbs" :key="obj.name" :label="obj.name" @click="breadcrumbsClick(obj)" />
         </q-breadcrumbs>
@@ -9,9 +9,9 @@
           dense
           outlined
           v-model="searchQuery"
-          placeholder="Search by prefix..."
+          placeholder="按前缀搜索..."
           clearable
-          class="q-mr-sm"
+          class="q-mr-sm file-search"
           style="width: 200px"
           @keyup.enter="handleSearch"
           @clear="clearSearch"
@@ -25,10 +25,10 @@
           dense
           icon="link"
           color="primary"
-          label="Manage Shares"
+          :label="$q.screen.lt.sm ? '' : '管理分享'"
           @click="$refs.shareFile.openManageShares()"
         >
-          <q-tooltip>View and manage all share links</q-tooltip>
+          <q-tooltip>查看和管理所有分享链接</q-tooltip>
         </q-btn>
       </div>
 
@@ -62,7 +62,7 @@
 
           <template v-slot:no-data>
             <div class="full-width q-my-lg" v-if="!loading">
-              <h6 class="flex items-center justify-center"><q-icon name="folder" color="orange" size="lg" />This folder is empty</h6>
+              <h6 class="flex items-center justify-center"><q-icon name="folder" color="orange" size="lg" />此文件夹为空</h6>
             </div>
           </template>
 
@@ -98,11 +98,11 @@
 
         <div v-if="loadingMore" class="q-pa-md text-center">
           <q-spinner color="primary" size="md" />
-          <div class="q-mt-sm text-grey">Loading more files...</div>
+          <div class="q-mt-sm text-grey">加载更多文件...</div>
         </div>
 
         <div v-if="!hasMore && rows.length > 0 && !loading" class="q-pa-md text-center text-grey">
-          No more files to load
+          没有更多文件了
         </div>
 
       </drag-and-drop>
@@ -146,7 +146,7 @@ export default defineComponent({
 			{
 				name: "name",
 				required: true,
-				label: "Name",
+				label: "名称",
 				align: "left",
 				field: "name",
 				sortable: true,
@@ -170,10 +170,12 @@ export default defineComponent({
 			{
 				name: "lastModified",
 				required: true,
-				label: "Last Modified",
+				label: "最后修改时间",
 				align: "left",
 				field: "lastModified",
 				sortable: true,
+				classes: "gt-xs",
+				headerClasses: "gt-xs",
 				sort: (a, b, rowA, rowB) => {
 					return rowA.timestamp - rowB.timestamp;
 				},
@@ -181,10 +183,12 @@ export default defineComponent({
 			{
 				name: "size",
 				required: true,
-				label: "Size",
+				label: "大小",
 				align: "left",
 				field: "size",
 				sortable: true,
+				classes: "gt-xs",
+				headerClasses: "gt-xs",
 				sort: (a, b, rowA, rowB) => {
 					return rowA.sizeRaw - rowB.sizeRaw;
 				},
@@ -420,5 +424,35 @@ export default defineComponent({
   width: 100%;
   justify-content: center;
 
+}
+
+/* Phone layout: stack the toolbar and let long file names wrap instead of
+   being squeezed behind the (now hidden) date/size columns. */
+@media (max-width: 599px) {
+  .file-toolbar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .file-search {
+    order: 3;
+    width: 100% !important;
+    margin-right: 0 !important;
+  }
+
+  .file-list td,
+  .file-list th {
+    padding: 8px 6px;
+  }
+
+  .file-list td:first-of-type,
+  .file-list th:first-of-type {
+    white-space: normal;
+    word-break: break-all;
+  }
+
+  .file-list tr {
+    justify-content: flex-start;
+  }
 }
 </style>

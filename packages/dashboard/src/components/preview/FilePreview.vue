@@ -11,11 +11,11 @@
         <div>{{ filename }}</div>
 
         <template v-if="editMode">
-          <q-btn icon="delete" label="Cancel" size="md" class="q-ml-md" color="red" dense @click="cancelEdit" />
-          <q-btn icon="save" label="Save" size="md" class="q-ml-md" color="green" dense @click="saveEdit" />
+          <q-btn icon="delete" label="取消" size="md" class="q-ml-md" color="red" dense @click="cancelEdit" />
+          <q-btn icon="save" label="保存" size="md" class="q-ml-md" color="green" dense @click="saveEdit" />
         </template>
         <template v-else>
-          <q-btn icon="edit" label="edit" size="md" class="q-ml-md" color="orange" dense @click="enableEdit" />
+          <q-btn icon="edit" label="编辑" size="md" class="q-ml-md" color="orange" dense @click="enableEdit" />
         </template>
 
         <q-space />
@@ -42,7 +42,7 @@
             <div class="flex column" style="height: 100%">
               <q-card class="bg-orange-2" flat square>
                 <q-card-section>
-                  File editing is still in tests!
+                  文本编辑功能仍处于测试阶段！
                 </q-card-section>
               </q-card>
               <div class="file-edit">
@@ -61,7 +61,36 @@
           </template>
 
           <template v-else-if="type === 'image'">
-            <img :src="fileData" class="preview-image" />
+            <div class="image-viewer">
+              <div class="image-toolbar">
+                <q-btn dense flat icon="fit_screen" label="适应" @click="setZoom('fit')" />
+                <q-btn dense flat icon="crop_original" label="1:1" @click="setZoom('actual')" />
+                <q-btn dense flat icon="zoom_out" @click="zoomOut" />
+                <q-btn dense flat icon="zoom_in" @click="zoomIn" />
+                <span class="zoom-label">{{ Math.round(zoom * 100) }}%</span>
+              </div>
+              <div class="image-stage" ref="imageStage" @wheel.prevent="onWheel">
+                <img
+                  :src="fileData"
+                  :style="imageStyle"
+                  class="preview-image"
+                  draggable="false"
+                  @load="onImageLoad"
+                />
+              </div>
+            </div>
+          </template>
+
+          <template v-else-if="type === 'docx'">
+            <div class="docx-viewer" ref="docxContainer"></div>
+          </template>
+
+          <template v-else-if="type === 'doclegacy'">
+            <q-card class="bg-orange-2" flat square>
+              <q-card-section>
+                旧版 .doc 格式暂不支持在线预览，请下载后使用 Word 打开。
+              </q-card-section>
+            </q-card>
           </template>
 
           <template v-else-if="type === 'audio'">
@@ -114,7 +143,7 @@
             <div class="flex column" style="height: 100%; flex-wrap: nowrap; max-width: 100%; line-break: anywhere;">
               <q-card class="bg-orange-2" flat square>
                 <q-card-section>
-                  This in a unknown file type, opening as text.
+                  未知文件类型，将以文本方式打开。
                 </q-card-section>
               </q-card>
               <div class="file-edit">
@@ -159,9 +188,15 @@ export default {
 		fileData: undefined,
 		fileDataEdited: undefined,
 
+		// image zoom state
+		zoom: 1,
+		zoomMode: "fit",
+		naturalWidth: 0,
+		naturalHeight: 0,
+
 		previewConfig: [
 			{
-				extensions: ["png", "jpg", "jpeg", "webp", "avif"],
+				extensions: ["png", "jpg", "jpeg", "webp", "avif", "gif", "bmp", "svg"],
 				type: "image",
 				downloadType: "objectUrl",
 			},
@@ -179,6 +214,16 @@ export default {
 				extensions: ["pdf"],
 				type: "pdf",
 				downloadType: "objectUrl",
+			},
+			{
+				extensions: ["docx"],
+				type: "docx",
+				downloadType: "arraybuffer",
+			},
+			{
+				extensions: ["doc"],
+				type: "doclegacy",
+				downloadType: "blob",
 			},
 			{
 				extensions: ["txt"],
@@ -272,6 +317,13 @@ export default {
 			if (previewConfig) {
 				this.type = previewConfig.type;
 
+				// Legacy .doc can't be rendered client side — show a hint
+				// instead of downloading the whole file.
+				if (previewConfig.type === "doclegacy") {
+					this.fileData = true;
+					return;
+				}
+
 				const response = await apiHandler.downloadFile(
 					this.$route.params.bucket,
 					file.key,
@@ -297,6 +349,84 @@ export default {
 				}
 
 				this.fileData = data;
+
+				if (previewConfig.type === "docx") {
+					await this.renderDocx(data);
+				}
+			}
+		},
+		async renderDocx(buffer) {
+			await this.$nextTick();
+			const container = this.$refs.docxContainer;
+			if (!container) {
+				return;
+			}
+
+			container.innerHTML = "";
+
+			try {
+				// Loaded on demand so the base bundle stays small.
+				const { renderAsync } = await import("docx-preview");
+				await renderAsync(buffer, container, container, {
+					className: "docx",
+					inWrapper: true,
+					breakPages: true,
+					ignoreLastRenderedPageBreak: false,
+				});
+			} catch (e) {
+				container.innerHTML =
+					'<div class="text-negative q-pa-md">无法解析该 .docx 文件，请下载后使用 Word 查看。</div>';
+			}
+		},
+		onImageLoad(event) {
+			const img = event.target;
+			this.naturalWidth = img.naturalWidth || img.width;
+			this.naturalHeight = img.naturalHeight || img.height;
+			this.$nextTick(() => this.setZoom("fit"));
+		},
+		setZoom(mode) {
+			if (mode === "actual") {
+				this.zoomMode = "manual";
+				this.zoom = 1;
+				return;
+			}
+
+			const stage = this.$refs.imageStage;
+			if (!stage || !this.naturalWidth) {
+				return;
+			}
+
+			const availableWidth = stage.clientWidth - 16;
+			const availableHeight = stage.clientHeight - 16;
+			if (availableWidth <= 0 || availableHeight <= 0) {
+				return;
+			}
+
+			this.zoomMode = "fit";
+			this.zoom = Math.min(
+				availableWidth / this.naturalWidth,
+				availableHeight / this.naturalHeight,
+				1,
+			);
+		},
+		zoomIn() {
+			this.zoomMode = "manual";
+			this.zoom = Math.min(this.zoom * 1.25, 8);
+		},
+		zoomOut() {
+			this.zoomMode = "manual";
+			this.zoom = Math.max(this.zoom / 1.25, 0.05);
+		},
+		onWheel(event) {
+			if (event.deltaY < 0) {
+				this.zoomIn();
+			} else {
+				this.zoomOut();
+			}
+		},
+		onResize() {
+			if (this.open && this.type === "image" && this.zoomMode === "fit") {
+				this.setZoom("fit");
 			}
 		},
 		close() {
@@ -333,6 +463,10 @@ export default {
 			this.filename = undefined;
 			this.abortControl = undefined;
 			this.downloadProgress = 0;
+			this.zoom = 1;
+			this.zoomMode = "fit";
+			this.naturalWidth = 0;
+			this.naturalHeight = 0;
 		},
 		markdownParser(text) {
 			return parseMarkdown(text);
@@ -442,6 +576,23 @@ export default {
 		selectedBucket: function () {
 			return this.$route.params.bucket;
 		},
+		imageStyle: function () {
+			if (!this.naturalWidth) {
+				return {};
+			}
+
+			return {
+				width: `${this.naturalWidth * this.zoom}px`,
+				height: "auto",
+				maxWidth: "none",
+			};
+		},
+	},
+	mounted() {
+		window.addEventListener("resize", this.onResize);
+	},
+	beforeUnmount() {
+		window.removeEventListener("resize", this.onResize);
 	},
 	setup() {
 		return {
@@ -452,11 +603,52 @@ export default {
 </script>
 
 <style lang="scss">
+.image-viewer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.image-toolbar {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+  background: #fafafa;
+}
+
+.zoom-label {
+  margin-left: 8px;
+  min-width: 48px;
+  font-size: 13px;
+  color: #666;
+}
+
+.image-stage {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: flex-start;
+  justify-content: center;
+  min-height: 0;
+  padding: 8px;
+  overflow: auto;
+  background: #f5f5f5;
+}
+
+.docx-viewer {
+  height: 100%;
+  padding: 8px;
+  overflow: auto;
+  background: #f0f0f0;
+}
+
 .preview-image {
-  max-width: 100%;
-  height: auto;
   display: block;
   margin: auto;
+  max-width: none;
+  user-select: none;
 }
 
 .markdown > img {
