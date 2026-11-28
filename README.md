@@ -9,7 +9,7 @@
 | 服务 | 地址 | 说明 |
 | --- | --- | --- |
 | 网盘主界面 | https://myfile.chinacn.eu.org | 中文界面，文件管理 / 预览 / 分享 |
-| WebDAV | https://dav.chinacn.eu.org | 手机 / 电脑 DAV 客户端挂载（`admin` / `bbx123321`） |
+| WebDAV | https://dav.chinacn.eu.org | 手机 / 电脑 DAV 客户端挂载 |
 
 ## 功能特性
 
