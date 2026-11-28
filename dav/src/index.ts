@@ -126,10 +126,78 @@ function getResourceHref(key: string, isCollection: boolean): string {
 			.join('/');
 	};
 
-	if (key === '') {
+	// Folder markers are stored with a trailing slash ("doc/"), but the href
+	// must contain only a single trailing slash ("/doc/").
+	let normalizedKey = key.endsWith('/') ? key.slice(0, -1) : key;
+	if (normalizedKey === '') {
 		return '/';
 	}
-	return encodeHrefPath(`/${key + (isCollection ? '/' : '')}`);
+	return encodeHrefPath(`/${normalizedKey}${isCollection ? '/' : ''}`);
+}
+
+// Folders exist in two shapes: dashboard-created ones are zero-byte marker
+// objects whose key ends with "/" ("doc/"), and WebDAV MKCOL ones carry
+// customMetadata resourcetype. Both are collections.
+function isCollectionObject(object: R2Object | null | undefined): boolean {
+	if (object === null || object === undefined) {
+		return false;
+	}
+	return object.key.endsWith('/') || object.customMetadata?.resourcetype === '<collection />';
+}
+
+function getCollectionName(folderKey: string): string {
+	let normalizedKey = folderKey.endsWith('/') ? folderKey.slice(0, -1) : folderKey;
+	return normalizedKey.split('/').pop() ?? '';
+}
+
+// Used when a folder only exists implicitly through its children and has no
+// marker object of its own.
+function collectionPlaceholder(folderKey: string): R2Object {
+	return {
+		key: folderKey.endsWith('/') ? folderKey : `${folderKey}/`,
+		size: 0,
+		uploaded: new Date(),
+		httpMetadata: {},
+		customMetadata: { resourcetype: '<collection />' },
+	} as unknown as R2Object;
+}
+
+// Resolve files ("doc/a.pdf") as well as folder paths ("doc"): a folder marker
+// lives under the key with a trailing slash, so "doc" must also be looked up
+// as "doc/".
+async function headResource(bucket: R2Bucket, resourcePath: string): Promise<R2Object | null> {
+	if (resourcePath === '') {
+		return null;
+	}
+	let object = await bucket.head(resourcePath);
+	if (object !== null) {
+		return object;
+	}
+	return await bucket.head(`${resourcePath}/`);
+}
+
+// List a single folder level. With a delimiter R2 reports sub-folder markers
+// through delimitedPrefixes instead of objects, so both lists are needed.
+async function listChildren(
+	bucket: R2Bucket,
+	prefix: string,
+): Promise<{ objects: R2Object[]; prefixes: string[] }> {
+	let objects: R2Object[] = [];
+	let prefixes: string[] = [];
+	let cursor: string | undefined = undefined;
+	do {
+		let result = await bucket.list({
+			prefix: prefix,
+			delimiter: '/',
+			cursor: cursor,
+			// @ts-ignore https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#r2listoptions
+			include: ['httpMetadata', 'customMetadata'],
+		});
+		objects.push(...result.objects);
+		prefixes.push(...(result.delimitedPrefixes ?? []));
+		cursor = result.truncated ? result.cursor : undefined;
+	} while (cursor !== undefined);
+	return { objects, prefixes };
 }
 
 function decodeResourcePath(pathname: string): string {
@@ -160,9 +228,9 @@ async function hasCollectionResource(bucket: R2Bucket, resourcePath: string): Pr
 		return true;
 	}
 
-	let resource = await bucket.head(resourcePath);
+	let resource = await headResource(bucket, resourcePath);
 	if (resource !== null) {
-		return resource.customMetadata?.resourcetype === '<collection />';
+		return isCollectionObject(resource);
 	}
 
 	let descendants = await bucket.list({
@@ -478,6 +546,17 @@ function getPreservedCustomMetadata(customMetadata: Record<string, string> | und
 	return withLockMetadata(customMetadata, lockDetails);
 }
 
+// Copies / moves of folder markers must keep them recognisable as folders even
+// when the source relied on its trailing-slash key (dashboard folders have no
+// resourcetype metadata).
+function withCollectionMetadata(object: R2Object): Record<string, string> {
+	let metadata = getPreservedCustomMetadata(object.customMetadata);
+	if (object.key.endsWith('/')) {
+		metadata.resourcetype = '<collection />';
+	}
+	return metadata;
+}
+
 function isProtectedProperty(propName: string | DeadProperty): boolean {
 	let localPropName = typeof propName === 'string' ? (propName.split(':').pop() ?? propName) : propName.localName;
 	return (
@@ -583,17 +662,17 @@ function fromR2Object(object: R2Object | null | undefined): DavProperties {
 		};
 	}
 
-	let isCollection = object.customMetadata?.resourcetype === '<collection />';
+	let isCollection = isCollectionObject(object);
 	let lockDetails = getLockDetails(object.customMetadata);
 	return {
 		creationdate: object.uploaded.toUTCString(),
-		displayname: object.httpMetadata?.contentDisposition,
+		displayname: isCollection ? getCollectionName(object.key) : object.httpMetadata?.contentDisposition,
 		getcontentlanguage: object.httpMetadata?.contentLanguage,
 		getcontentlength: object.size.toString(),
 		getcontenttype: object.httpMetadata?.contentType,
 		getetag: object.etag,
 		getlastmodified: object.uploaded.toUTCString(),
-		resourcetype: object.customMetadata?.resourcetype ?? '',
+		resourcetype: isCollection ? '<collection />' : '',
 		supportedlock: getSupportedLock(),
 		lockdiscovery:
 			lockDetails.length === 0
@@ -648,7 +727,7 @@ async function assertLockPermission(
 	}
 
 	for (const candidate of candidates) {
-		let object = await bucket.head(candidate);
+		let object = await headResource(bucket, candidate);
 		let lockDetails = getLockDetails(object?.customMetadata).filter(
 			(lockDetail) =>
 				(candidate === resourcePath || lockDetail.depth === 'infinity') &&
@@ -695,7 +774,7 @@ async function findMatchingLock(
 ): Promise<{ resource: R2Object; lockDetails: LockDetails } | null> {
 	let lockTokens = getRequestLockTokens(request);
 	for (let current = resourcePath; ; current = current.split('/').slice(0, -1).join('/')) {
-		let resource = await bucket.head(current);
+		let resource = await headResource(bucket, current);
 		let lockDetails = getLockDetails(resource?.customMetadata).find(
 			(lockDetail) =>
 				lockTokens.includes(lockDetail.token) && (current === resourcePath || lockDetail.depth === 'infinity'),
@@ -724,8 +803,8 @@ async function handle_get(request: Request, bucket: R2Bucket): Promise<Response>
 
 	if (request.url.endsWith('/')) {
 		if (resource_path !== '') {
-			let resource = await bucket.head(resource_path);
-			if (resource === null || resource.customMetadata?.resourcetype !== '<collection />') {
+			let resource = await headResource(bucket, resource_path);
+			if (resource === null || !isCollectionObject(resource)) {
 				return new Response('Not Found', { status: 404 });
 			}
 		}
@@ -737,11 +816,19 @@ async function handle_get(request: Request, bucket: R2Bucket): Promise<Response>
 			prefix = `${resource_path}/`;
 		}
 
-		for await (const object of listAll(bucket, prefix)) {
-			if (object.key === resource_path) {
+		let { objects, prefixes } = await listChildren(bucket, prefix);
+		for (const folderKey of prefixes) {
+			page += `<a href="${escapeXml(getResourceHref(folderKey, true))}">${escapeXml(
+				getCollectionName(folderKey),
+			)}/</a><br>`;
+		}
+		for (const object of objects) {
+			// R2 can echo the folder marker itself; it is already represented
+			// by the collection entry above.
+			if (object.key === resource_path || object.key === prefix) {
 				continue;
 			}
-			let href = getResourceHref(object.key, object.customMetadata?.resourcetype === '<collection />');
+			let href = getResourceHref(object.key, isCollectionObject(object));
 			page += `<a href="${escapeXml(href)}">${escapeXml(
 				object.httpMetadata?.contentDisposition ?? object.key.slice(prefix.length),
 			)}</a><br>`;
@@ -882,12 +969,12 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 		return new Response(null, { status: 204 });
 	}
 
-	let resource = await bucket.head(resource_path);
+	let resource = await headResource(bucket, resource_path);
 	if (resource === null) {
 		return new Response('Not Found', { status: 404 });
 	}
-	if (resource.customMetadata?.resourcetype !== '<collection />') {
-		await bucket.delete(resource_path);
+	if (!isCollectionObject(resource)) {
+		await bucket.delete(resource.key);
 		return new Response(null, { status: 204 });
 	}
 
@@ -908,7 +995,7 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 		}
 	} while (r2_objects.truncated);
 
-	await bucket.delete(resource_path);
+	await bucket.delete(resource.key);
 	return new Response(null, { status: 204 });
 }
 
@@ -923,8 +1010,9 @@ async function handle_mkcol(request: Request, bucket: R2Bucket): Promise<Respons
 		return lockResponse;
 	}
 
-	// Check if the resource already exists
-	let resource = await bucket.head(resource_path);
+	// Check if the resource already exists (files, marker folders and
+	// metadata folders are all matches)
+	let resource = await headResource(bucket, resource_path);
 	if (resource !== null) {
 		return new Response('Method Not Allowed', { status: 405 });
 	}
@@ -943,8 +1031,7 @@ async function handle_mkcol(request: Request, bucket: R2Bucket): Promise<Respons
 }
 
 function generate_propfind_response(object: R2Object | null, propfindRequest: PropfindRequest): string {
-	let href =
-		object === null ? '/' : getResourceHref(object.key, object.customMetadata?.resourcetype === '<collection />');
+	let href = object === null ? '/' : getResourceHref(object.key, isCollectionObject(object));
 	let deadProperties = getDeadProperties(object?.customMetadata);
 	let liveProperties = Object.entries(fromR2Object(object)).flatMap(([key, value]) =>
 		value === undefined ? [] : [renderDavProperty(key, value)],
@@ -1006,11 +1093,11 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 		page += generate_propfind_response(null, propfindRequest);
 		is_collection = true;
 	} else {
-		let object = await bucket.head(resource_path);
+		let object = await headResource(bucket, resource_path);
 		if (object === null) {
 			return new Response('Not Found', { status: 404 });
 		}
-		is_collection = object.customMetadata?.resourcetype === '<collection />';
+		is_collection = isCollectionObject(object);
 		page += generate_propfind_response(object, propfindRequest);
 	}
 
@@ -1022,8 +1109,19 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 			case '1':
 				{
 					let prefix = resource_path === '' ? resource_path : resource_path + '/';
-					for await (let object of listAll(bucket, prefix)) {
+					let { objects, prefixes } = await listChildren(bucket, prefix);
+					for (let object of objects) {
+						// Skip the folder marker when R2 echoes it back.
+						if (object.key === prefix) {
+							continue;
+						}
 						page += generate_propfind_response(object, propfindRequest);
+					}
+					// Sub-folders come from delimitedPrefixes; use their marker
+					// object when present so timestamps / dead properties are real.
+					for (let folderKey of prefixes) {
+						let marker = await bucket.head(folderKey);
+						page += generate_propfind_response(marker ?? collectionPlaceholder(folderKey), propfindRequest);
 					}
 				}
 				break;
@@ -1058,7 +1156,7 @@ async function handle_proppatch(request: Request, bucket: R2Bucket): Promise<Res
 	}
 
 	// 检查资源是否存在
-	let object = await bucket.head(resource_path);
+	let object = await headResource(bucket, resource_path);
 	if (object === null) {
 		return new Response('Not Found', { status: 404 });
 	}
@@ -1136,7 +1234,7 @@ async function handle_proppatch(request: Request, bucket: R2Bucket): Promise<Res
 		appendPropstat(property, 'HTTP/1.1 403 Forbidden');
 	}
 
-	let responseXML = `<?xml version="1.0" encoding="utf-8"?>\n<multistatus xmlns="DAV:">\n\t<response>\n\t\t<href>${escapeXml(getResourceHref(object.key, object.customMetadata?.resourcetype === '<collection />'))}</href>`;
+	let responseXML = `<?xml version="1.0" encoding="utf-8"?>\n<multistatus xmlns="DAV:">\n\t<response>\n\t\t<href>${escapeXml(getResourceHref(object.key, isCollectionObject(object)))}</href>`;
 	for (const [status, propNames] of propstats) {
 		responseXML += `\n\t\t<propstat>\n\t\t\t<prop>\n${propNames.map((propName) => `\t\t\t\t${propName}`).join('\n')}\n\t\t\t</prop>\n\t\t\t<status>${status}</status>\n\t\t</propstat>`;
 	}
@@ -1176,17 +1274,17 @@ async function handle_copy(request: Request, bucket: R2Bucket): Promise<Response
 	}
 
 	// Check if the destination already exists
-	let destination_exists = await bucket.head(destination);
+	let destination_exists = await headResource(bucket, destination);
 	if (dont_overwrite && destination_exists) {
 		return new Response('Precondition Failed', { status: 412 });
 	}
 
-	let resource = await bucket.head(resource_path);
+	let resource = await headResource(bucket, resource_path);
 	if (resource === null) {
 		return new Response('Not Found', { status: 404 });
 	}
 
-	let is_dir = resource?.customMetadata?.resourcetype === '<collection />';
+	let is_dir = isCollectionObject(resource);
 
 	if (is_dir) {
 		let depth = request.headers.get('Depth') ?? 'infinity';
@@ -1200,7 +1298,7 @@ async function handle_copy(request: Request, bucket: R2Bucket): Promise<Response
 					if (src !== null) {
 						await bucket.put(target, src.body, {
 							httpMetadata: object.httpMetadata,
-							customMetadata: stripLockMetadata(object.customMetadata),
+							customMetadata: withCollectionMetadata(object),
 						});
 					}
 				};
@@ -1222,7 +1320,7 @@ async function handle_copy(request: Request, bucket: R2Bucket): Promise<Response
 				}
 				await bucket.put(destination, object.body, {
 					httpMetadata: object.httpMetadata,
-					customMetadata: stripLockMetadata(object.customMetadata),
+					customMetadata: withCollectionMetadata(resource),
 				});
 				if (destination_exists) {
 					return new Response(null, { status: 204 });
@@ -1281,12 +1379,12 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 	}
 
 	// Check if the destination already exists
-	let destination_exists = await bucket.head(destination);
+	let destination_exists = await headResource(bucket, destination);
 	if (!overwrite && destination_exists) {
 		return new Response('Precondition Failed', { status: 412 });
 	}
 
-	let resource = await bucket.head(resource_path);
+	let resource = await headResource(bucket, resource_path);
 	if (resource === null) {
 		return new Response('Not Found', { status: 404 });
 	}
@@ -1315,7 +1413,7 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 		}
 	}
 
-	let is_dir = resource?.customMetadata?.resourcetype === '<collection />';
+	let is_dir = isCollectionObject(resource);
 
 	if (is_dir) {
 		let depth = request.headers.get('Depth') ?? 'infinity';
@@ -1329,7 +1427,7 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 					if (src !== null) {
 						await bucket.put(target, src.body, {
 							httpMetadata: object.httpMetadata,
-							customMetadata: getPreservedCustomMetadata(object.customMetadata),
+							customMetadata: withCollectionMetadata(object),
 						});
 						await bucket.delete(object.key);
 					}
@@ -1390,7 +1488,7 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 	}
 
 	let refreshTarget = body === '' ? await findMatchingLock(request, bucket, resource_path) : null;
-	let resource = refreshTarget?.resource ?? (await bucket.head(resource_path));
+	let resource = refreshTarget?.resource ?? (await headResource(bucket, resource_path));
 	let currentLocks = getLockDetails(resource?.customMetadata);
 	let existingLock = refreshTarget?.lockDetails;
 	if (
@@ -1438,7 +1536,7 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 		depth = existingLock.depth;
 	} else {
 		depth = determineLockDepth(
-			resource.customMetadata?.resourcetype,
+			isCollectionObject(resource) ? '<collection />' : undefined,
 			depthHeader as (typeof VALID_LOCK_DEPTHS)[number] | null,
 		);
 	}
@@ -1450,7 +1548,7 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 		depth,
 		timeout,
 		expiresAt,
-		root: getResourceHref(resource.key, resource.customMetadata?.resourcetype === '<collection />'),
+		root: getResourceHref(resource.key, isCollectionObject(resource)),
 	};
 	let updatedLocks =
 		existingLock === undefined
@@ -1477,7 +1575,7 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 				...(existingLock
 					? {}
 					: {
-							Location: getResourceHref(resource.key, resource.customMetadata?.resourcetype === '<collection />'),
+							Location: getResourceHref(resource.key, isCollectionObject(resource)),
 						}),
 			},
 		},
@@ -1486,7 +1584,7 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 
 async function handle_unlock(request: Request, bucket: R2Bucket): Promise<Response> {
 	let resource_path = make_resource_path(request);
-	let resource = await bucket.head(resource_path);
+	let resource = await headResource(bucket, resource_path);
 	if (resource === null) {
 		return new Response('Not Found', { status: 404 });
 	}
