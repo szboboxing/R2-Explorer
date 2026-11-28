@@ -93,6 +93,14 @@
             </q-card>
           </template>
 
+          <template v-else-if="type === 'unsupported'">
+            <q-card class="bg-orange-2" flat square>
+              <q-card-section>
+                该文件类型暂不支持在线预览，请下载后查看。
+              </q-card-section>
+            </q-card>
+          </template>
+
           <template v-else-if="type === 'audio'">
             <div class="text-center">
               <audio controls>
@@ -224,6 +232,32 @@ export default {
 				downloadType: "blob",
 			},
 			{
+				extensions: [
+					"xls",
+					"xlsx",
+					"ods",
+					"ppt",
+					"pptx",
+					"odp",
+					"zip",
+					"rar",
+					"7z",
+					"tar",
+					"gz",
+					"bz2",
+					"xz",
+					"exe",
+					"msi",
+					"apk",
+					"dmg",
+					"pkg",
+					"deb",
+					"rpm",
+				],
+				type: "unsupported",
+				downloadType: "blob",
+			},
+			{
 				extensions: ["txt"],
 				type: "text",
 				downloadType: "text",
@@ -315,9 +349,13 @@ export default {
 			if (previewConfig) {
 				this.type = previewConfig.type;
 
-				// Legacy .doc can't be rendered client side — show a hint
-				// instead of downloading the whole file.
-				if (previewConfig.type === "doclegacy") {
+				// Legacy .doc and binary office / archive formats can't be
+				// rendered client side — show a hint instead of downloading
+				// the whole file (or dumping binary content as text).
+				if (
+					previewConfig.type === "doclegacy" ||
+					previewConfig.type === "unsupported"
+				) {
 					this.fileData = true;
 					return;
 				}
