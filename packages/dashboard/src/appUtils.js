@@ -236,9 +236,10 @@ export const apiHandler = {
 							}),
 						),
 					},
-					headers: {
-						"Content-Type": "multipart/form-data",
-					},
+					// Send the raw file bytes. The worker stores request.raw.body
+					// verbatim, so a multipart/form-data wrapper would store the
+					// boundary instead of the file content. Let axios set
+					// Content-Type from the File's own type.
 					onUploadProgress: callback,
 				});
 			},
