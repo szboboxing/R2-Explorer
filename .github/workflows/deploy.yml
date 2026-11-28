@@ -29,6 +29,8 @@ jobs:
         run: cd packages/github-action && npm install && npm install --save r2-explorer@latest
       - name: Localize UI to Chinese
         run: cd packages/github-action && node patch-locale.js
+      - name: Patch file preview (inline disposition + blob mime type)
+        run: cd packages/github-action && node patch-preview.js
       - name: Deploy
         uses: cloudflare/wrangler-action@v4
         with:

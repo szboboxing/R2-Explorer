@@ -139,11 +139,12 @@ export class GetShareLink extends OpenAPIRoute {
 		file.writeHttpMetadata(headers);
 		headers.set("etag", file.httpEtag);
 
-		// Add content disposition for download
+		// "inline" lets shared images / PDFs / videos preview in the browser;
+		// other types still download automatically.
 		const fileName = shareMetadata.key.split("/").pop() || "download";
 		headers.set(
 			"Content-Disposition",
-			`attachment; filename="${encodeURIComponent(fileName)}"`,
+			`inline; filename="${encodeURIComponent(fileName)}"`,
 		);
 
 		return new Response(file.body, {

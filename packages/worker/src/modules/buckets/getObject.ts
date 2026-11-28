@@ -62,9 +62,12 @@ export class GetObject extends OpenAPIRoute {
 		const asciiFileName = fileName
 			.replace(/[^\x20-\x7E]/g, "_")
 			.replace(/"/g, "'");
+		// Use "inline" so browsers can preview images / PDFs / videos / audio
+		// directly. Non-previewable types (zip, exe, ...) still fall back to a
+		// download automatically.
 		headers.set(
 			"Content-Disposition",
-			`attachment; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+			`inline; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
 		);
 
 		return new Response(object.body, {

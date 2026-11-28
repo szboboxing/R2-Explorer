@@ -284,7 +284,11 @@ export default {
 
 				let data;
 				if (previewConfig.downloadType === "objectUrl") {
-					const blob = new Blob([response.data]);
+					const blobType = response.headers?.["content-type"] || "";
+					const blob = new Blob(
+						[response.data],
+						blobType ? { type: blobType } : {},
+					);
 					data = URL.createObjectURL(blob);
 				} else if (previewConfig.downloadType === "blob") {
 					data = response.data;
