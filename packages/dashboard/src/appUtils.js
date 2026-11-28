@@ -225,21 +225,29 @@ export const apiHandler = {
 		});
 	},
 	uploadObjects: async (file, key, bucket, callback) => {
+		// The axios build used by the dashboard fails to recognise File
+		// instances (its isFile() helper returns false), so a File is treated as
+		// a plain object and JSON-serialised to "{}" — the upload then stores a
+		// 2-byte object. Converting to a Blob (which axios passes through
+		// untouched) avoids the problem and also drops the bogus
+		// multipart/form-data wrapper that previously stored only the boundary.
+		const contentType = (file && file.type) || "application/octet-stream";
+		const body =
+			file && typeof file.slice === "function"
+				? file.slice(0, file.size, contentType)
+				: file;
+
 		return await retryWithBackoff(
 			async () => {
-				return await api.post(`/buckets/${bucket}/upload`, file, {
+				return await api.post(`/buckets/${bucket}/upload`, body, {
 					params: {
 						key: encode(key),
 						httpMetadata: encode(
 							JSON.stringify({
-								contentType: file.type,
+								contentType,
 							}),
 						),
 					},
-					// Send the raw file bytes. The worker stores request.raw.body
-					// verbatim, so a multipart/form-data wrapper would store the
-					// boundary instead of the file content. Let axios set
-					// Content-Type from the File's own type.
 					onUploadProgress: callback,
 				});
 			},

@@ -1,22 +1,25 @@
-// Patch compiled R2-Explorer bundle so files upload cleanly and can be
+// Patch compiled R2-Explorer bundle so files upload correctly and can be
 // previewed in the browser.
 //
-// Three fixes:
+// Four fixes:
 //   1. Backend (worker): Content-Disposition "attachment" -> "inline", so the
 //      browser renders images / PDFs / videos / audio instead of forcing a
 //      download. Non-previewable types still download automatically.
 //   2. Frontend (dashboard): the file-preview modal creates a Blob without a
 //      MIME type, so <img>/<video>/<audio>/pdf cannot render the blob: URL.
 //      Pass the response's content-type as the Blob type.
-//   3. Frontend (dashboard): uploadObjects forces "Content-Type:
-//      multipart/form-data" but sends a raw File body (not FormData). The
-//      worker stores request.raw.body verbatim, so the boundary gets stored
-//      instead of the file content (objects end up ~44 bytes of boundary
-//      text). Remove the header so axios sends the raw file bytes.
+//   3. Frontend (dashboard): uploadObjects sends a raw File but the bundled
+//      axios build fails to detect File instances (isFile() returns false), so
+//      it JSON-serialises them to "{}" and every upload becomes a 2-byte
+//      object. Convert the File to a Blob, which axios passes through.
+//   4. Frontend (dashboard): uploadObjects also forced
+//      "Content-Type: multipart/form-data" with a raw file body, which made
+//      axios wrap the body in multipart and store only the boundary. Remove
+//      that header.
 //
-// This runs AFTER `npm install r2-explorer` and patches node_modules in place,
-// just like patch-locale.js. Safe to skip if the target strings are absent
-// (e.g. a newer r2-explorer release changed the bundle) — it just warns.
+// Runs AFTER `npm install r2-explorer` and patches node_modules in place, just
+// like patch-locale.js. Skips gracefully (with a warning) if a newer
+// r2-explorer release changed the bundle shape.
 
 const fs = require('fs');
 const path = require('path');
@@ -48,48 +51,6 @@ function patchFile(filePath, transform, label) {
 	return false;
 }
 
-function countOccurrences(haystack, needle) {
-	return haystack.split(needle).length - 1;
-}
-
-// ---------------------------------------------------------------------------
-// 1. Backend: attachment -> inline
-// ---------------------------------------------------------------------------
-const distDir = path.join(pkgRoot, 'dist');
-if (fs.existsSync(distDir)) {
-	for (const file of fs.readdirSync(distDir)) {
-		if (!file.endsWith('.js') && !file.endsWith('.mjs')) continue;
-		const fp = path.join(distDir, file);
-		patchFile(
-			fp,
-			(c) => c.split('attachment; filename=').join('inline; filename='),
-			'backend (inline disposition)',
-		);
-	}
-} else {
-	console.warn('[patch-preview] WARN: dist/ not found, backend not patched.');
-	warned++;
-}
-
-// ---------------------------------------------------------------------------
-// 2. Frontend: give the preview Blob a MIME type
-// ---------------------------------------------------------------------------
-// Compiled v1.2.0 pattern (FilePreview.vue openFile):
-//   if(d.downloadType==="objectUrl"){const b=new Blob([g.data]);f=URL.createObjectURL(b)}...
-// where `g` is the axios response. Inject the content-type from its headers.
-const BLOB_NEEDLE = 'const b=new Blob([g.data])';
-const BLOB_REPLACEMENT =
-	'const b=new Blob([g.data],g.headers&&g.headers["content-type"]?{type:g.headers["content-type"]}:{})';
-
-// ---------------------------------------------------------------------------
-// 3. Frontend: drop the bogus multipart header on small-file uploads
-// ---------------------------------------------------------------------------
-// Compiled v1.2.0 uploadObjects sends `headers:{"Content-Type":"multipart/form-data"}`
-// with a raw File body. `onUploadProgress:f` (param name `f`) is unique to
-// uploadObjects; multipartUpload uses `m`, so this won't touch chunked uploads.
-const UPLOAD_NEEDLE = ',headers:{"Content-Type":"multipart/form-data"},onUploadProgress:f';
-const UPLOAD_REPLACEMENT = ',onUploadProgress:f';
-
 function walk(dir, cb) {
 	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
 		const fp = path.join(dir, entry.name);
@@ -101,50 +62,96 @@ function walk(dir, cb) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// 1. Backend: attachment -> inline
+// ---------------------------------------------------------------------------
+const distDir = path.join(pkgRoot, 'dist');
+if (fs.existsSync(distDir)) {
+	for (const file of fs.readdirSync(distDir)) {
+		if (!file.endsWith('.js') && !file.endsWith('.mjs')) continue;
+		patchFile(
+			path.join(distDir, file),
+			(c) => c.split('attachment; filename=').join('inline; filename='),
+			'backend (inline disposition)',
+		);
+	}
+} else {
+	console.warn('[patch-preview] WARN: dist/ not found, backend not patched.');
+	warned++;
+}
+
+// ---------------------------------------------------------------------------
+// 2-4. Frontend patches
+// ---------------------------------------------------------------------------
+// Compiled v1.2.0 shapes (minified names from the current bundle):
+//   preview modal:  const b=new Blob([g.data])            (g = axios response)
+//   upload call:    api.post(`/buckets/${g}/upload`,u,{params:{key:encode(d),
+//                     httpMetadata:encode(JSON.stringify({contentType:u.type}))},
+//                     headers:{"Content-Type":"multipart/form-data"},
+//                     onUploadProgress:f})
+const FRONTEND_PATCHES = [
+	{
+		label: 'blob mime type',
+		needle: 'const b=new Blob([g.data])',
+		replacement:
+			'const b=new Blob([g.data],g.headers&&g.headers["content-type"]?{type:g.headers["content-type"]}:{})',
+	},
+	{
+		label: 'upload file->blob',
+		needle: 'api.post(`/buckets/${g}/upload`,u,',
+		replacement:
+			'api.post(`/buckets/${g}/upload`,u&&typeof u.slice=="function"?u.slice(0,u.size,u.type||"application/octet-stream"):u,',
+	},
+	{
+		label: 'upload drop multipart header',
+		needle: ',headers:{"Content-Type":"multipart/form-data"},onUploadProgress:f',
+		replacement: ',onUploadProgress:f',
+	},
+	{
+		label: 'upload content-type fallback',
+		needle: 'httpMetadata:encode(JSON.stringify({contentType:u.type}))',
+		replacement:
+			'httpMetadata:encode(JSON.stringify({contentType:u.type||"application/octet-stream"}))',
+		// Appears in both uploadObjects and multipartCreate — both take a File,
+		// so the octet-stream fallback is safe in each.
+		allowMultiple: true,
+	},
+];
+
 const dashboardDir = path.join(pkgRoot, 'dashboard');
 if (fs.existsSync(dashboardDir)) {
-	let blobPatched = 0;
-	let uploadPatched = 0;
+	const applied = Object.fromEntries(FRONTEND_PATCHES.map((p) => [p.label, 0]));
+
 	walk(dashboardDir, (fp) => {
 		patchFile(
 			fp,
 			(c) => {
 				let out = c;
-				if (out.includes(BLOB_NEEDLE)) {
-					const n = countOccurrences(out, BLOB_NEEDLE);
-					if (n !== 1) {
+				for (const p of FRONTEND_PATCHES) {
+					if (!out.includes(p.needle)) continue;
+					const occurrences = out.split(p.needle).length - 1;
+					if (occurrences !== 1 && !p.allowMultiple) {
 						console.warn(
-							`[patch-preview] WARN: expected 1 Blob needle in ${path.relative(pkgRoot, fp)}, found ${n}. Skipping Blob patch for this file.`,
+							`[patch-preview] WARN: "${p.label}" needle found ${occurrences}x in ${path.relative(pkgRoot, fp)}; skipping it there.`,
 						);
-					} else {
-						out = out.split(BLOB_NEEDLE).join(BLOB_REPLACEMENT);
+						continue;
 					}
-				}
-				if (out.includes(UPLOAD_NEEDLE)) {
-					const n = countOccurrences(out, UPLOAD_NEEDLE);
-					if (n !== 1) {
-						console.warn(
-							`[patch-preview] WARN: expected 1 upload needle in ${path.relative(pkgRoot, fp)}, found ${n}. Skipping upload patch for this file.`,
-						);
-					} else {
-						out = out.split(UPLOAD_NEEDLE).join(UPLOAD_REPLACEMENT);
-					}
+					out = out.split(p.needle).join(p.replacement);
+					applied[p.label]++;
 				}
 				return out;
 			},
-			'frontend (blob type / upload header)',
+			'frontend bundle',
 		);
-		const after = fs.readFileSync(fp, 'utf8');
-		if (!after.includes(BLOB_NEEDLE)) blobPatched++;
-		if (!after.includes(UPLOAD_NEEDLE)) uploadPatched++;
 	});
-	if (blobPatched === 0) {
-		console.warn('[patch-preview] WARN: Blob MIME patch not applied. Bundle may have changed.');
-		warned++;
-	}
-	if (uploadPatched === 0) {
-		console.warn('[patch-preview] WARN: upload header patch not applied. Bundle may have changed.');
-		warned++;
+
+	for (const p of FRONTEND_PATCHES) {
+		if (applied[p.label] === 0) {
+			console.warn(
+				`[patch-preview] WARN: "${p.label}" patch not applied — r2-explorer bundle may have changed.`,
+			);
+			warned++;
+		}
 	}
 } else {
 	console.warn('[patch-preview] WARN: dashboard/ not found, frontend not patched.');
