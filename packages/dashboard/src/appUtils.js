@@ -347,8 +347,8 @@ export const apiHandler = {
 		if (response.data.delimitedPrefixes) {
 			const folders = response.data.delimitedPrefixes
 				.map((obj) => ({
-					name: obj.replace(namePrefix, ""),
-					hash: encode(obj.key),
+					name: obj.replace(namePrefix, "").replace(/\/$/, ""),
+					hash: encode(obj),
 					key: obj,
 					lastModified: "--",
 					timestamp: 0,
@@ -417,8 +417,8 @@ export const apiHandler = {
 			if (response.data.delimitedPrefixes) {
 				const folders = response.data.delimitedPrefixes
 					.map((obj) => ({
-						name: obj.replace(prefix, ""),
-						hash: encode(obj.key),
+						name: obj.replace(prefix, "").replace(/\/$/, ""),
+						hash: encode(obj),
 						key: obj,
 						lastModified: "--",
 						timestamp: 0,

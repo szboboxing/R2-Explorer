@@ -292,17 +292,6 @@ export default defineComponent({
 				this.$refs.preview.openFile(row);
 			}
 		},
-		renameObject: function (row) {
-			if (row.type === "folder") {
-				this.$router.push({
-					name: "files-folder",
-					params: { bucket: this.selectedBucket, folder: encode(row.key) },
-				});
-			} else {
-				// console.log(row)
-				this.$refs.preview.openFile(row);
-			}
-		},
 		resetAndFetchFiles: async function () {
 			this.rows = [];
 			this.cursor = null;

@@ -21,12 +21,12 @@
     <q-card style="min-width: 300px;">
       <q-card-section class="row column" v-if="row">
         <q-avatar class="q-mb-md" icon="edit" color="orange" text-color="white" />
-        <q-input v-model="renameInput" label="Standard" />
+        <q-input v-model="renameInput" label="新名称" autofocus @keyup.enter="renameConfirm" />
       </q-card-section>
 
       <q-card-actions align="right">
-        <q-btn flat label="Cancel" color="primary" v-close-popup />
-        <q-btn flat label="Rename" color="orange" :loading="loading" @click="renameConfirm" />
+        <q-btn flat label="取消" color="primary" v-close-popup />
+        <q-btn flat label="重命名" color="orange" :loading="loading" @click="renameConfirm" />
       </q-card-actions>
     </q-card>
   </q-dialog>
@@ -197,26 +197,151 @@ export default defineComponent({
 			this.$bus.emit("fetchFiles");
 		},
 		renameConfirm: async function () {
-			if (this.renameInput.length === 0) {
+			const newName = (this.renameInput || "").trim();
+			if (newName.length === 0) {
+				return;
+			}
+			if (newName.includes("/")) {
+				this.q.notify({
+					group: false,
+					icon: "error",
+					message: "名称不能包含 /",
+					timeout: 3000,
+				});
+				return;
+			}
+
+			const isFolder = this.row.type === "folder";
+			// 文件夹的 key 以 "/" 结尾（如 "doc/"），先去掉再取父路径
+			const parentPath = this.row.key
+				.replace(/\/$/, "")
+				.split("/")
+				.slice(0, -1)
+				.join("/");
+			const parentPrefix = parentPath ? `${parentPath}/` : "";
+			const newKey = `${parentPrefix}${newName}${isFolder ? "/" : ""}`;
+			const oldKey = isFolder
+				? `${this.row.key.replace(/\/$/, "")}/`
+				: this.row.key;
+
+			if (newKey === oldKey) {
+				this.reset();
 				return;
 			}
 
 			this.loading = true;
-			await apiHandler.renameObject(
-				this.selectedBucket,
-				this.row.key,
-				this.row.key.split("/").slice(0, -1).concat(this.renameInput).join("/"),
-			);
 
+			try {
+				if (!isFolder) {
+					await apiHandler.renameObject(this.selectedBucket, oldKey, newKey);
+
+					this.q.notify({
+						group: false,
+						icon: "done",
+						message: "文件已重命名！",
+						timeout: 2500,
+					});
+				} else {
+					// 避免与已有文件夹重名导致内容被合并
+					const siblings = await apiHandler.fetchFile(
+						this.selectedBucket,
+						parentPrefix,
+						"/",
+					);
+					if (
+						siblings.some(
+							(item) => item.type === "folder" && item.name === newName,
+						)
+					) {
+						this.q.notify({
+							group: false,
+							icon: "error",
+							message: `已存在同名文件夹「${newName}」`,
+							timeout: 4000,
+						});
+						this.loading = false;
+						return;
+					}
+
+					await this.renameFolder(oldKey, newKey);
+				}
+			} catch (err) {
+				this.q.notify({
+					group: false,
+					icon: "error",
+					message: `重命名失败：${err.message || err}`,
+					timeout: 5000,
+				});
+			}
+
+			this.loading = false;
 			this.$bus.emit("fetchFiles");
 			this.reset();
-			this.q.notify({
+		},
+		// R2 没有目录重命名接口：把旧前缀下的对象全部复制到新前缀，再删除旧对象
+		renameFolder: async function (oldFolderKey, newFolderKey) {
+			const notif = this.q.notify({
 				group: false,
-				icon: "done", // we add an icon
-				spinner: false, // we reset the spinner setting so the icon can be displayed
-				message: "File renamed!",
-				timeout: 2500, // we will timeout it in 2.5s
+				spinner: true,
+				message: "正在重命名文件夹...",
+				caption: "0%",
+				timeout: 0,
 			});
+
+			// 用原始对象列表（不经过隐藏文件过滤 + 分页），确保目录内所有对象都被搬迁
+			const contents = [];
+			let cursor = null;
+			do {
+				const response = await apiHandler.listObjects(
+					this.selectedBucket,
+					oldFolderKey,
+					"",
+					cursor,
+				);
+				contents.push(...(response.data.objects || []));
+				cursor = response.data.truncated ? response.data.cursor : null;
+			} while (cursor);
+
+			const total = contents.length || 1;
+
+			try {
+				// 先建新目录，空文件夹也能保留
+				await apiHandler.createFolder(newFolderKey, this.selectedBucket);
+
+				for (const [index, item] of contents.entries()) {
+					if (item.key && !item.key.endsWith("/")) {
+						await apiHandler.copyObject(
+							this.selectedBucket,
+							item.key,
+							newFolderKey + item.key.slice(oldFolderKey.length),
+						);
+					}
+					notif({ caption: `${Number.parseInt(((index + 1) * 100) / total)}%` });
+				}
+
+				// 全部复制成功后再删除旧对象，避免中途失败丢数据
+				for (const item of contents) {
+					if (item.key) {
+						await apiHandler.deleteObject(item.key, this.selectedBucket);
+					}
+				}
+				await apiHandler.deleteObject(oldFolderKey, this.selectedBucket);
+
+				notif({
+					icon: "done",
+					spinner: false,
+					message: "文件夹已重命名！",
+					caption: "100%",
+					timeout: 2500,
+				});
+			} catch (err) {
+				notif({
+					icon: "error",
+					spinner: false,
+					message: `文件夹重命名失败：${err.message || err}`,
+					timeout: 5000,
+				});
+			}
 		},
 		updateConfirm: async function () {
 			this.loading = true;

@@ -6,7 +6,7 @@
     <q-item clickable v-close-popup @click="downloadObject" v-if="prop.row.type === 'file'">
       <q-item-section>下载</q-item-section>
     </q-item>
-    <q-item clickable v-close-popup @click="renameObject" v-if="prop.row.type === 'file'">
+    <q-item clickable v-close-popup @click="renameObject">
       <q-item-section>重命名</q-item-section>
     </q-item>
     <q-item clickable v-close-popup @click="duplicateObject">
