@@ -263,7 +263,10 @@ export default defineComponent({
 						return;
 					}
 
-					await this.renameFolder(oldKey, newKey);
+					const renamed = await this.renameFolder(oldKey, newKey);
+					if (renamed) {
+						this.$bus.emit("folderRenamed", { oldKey, newKey });
+					}
 				}
 			} catch (err) {
 				this.q.notify({
@@ -346,6 +349,7 @@ export default defineComponent({
 					caption: "100%",
 					timeout: 2500,
 				});
+				return true;
 			} catch (err) {
 				notif({
 					icon: "error",
@@ -353,6 +357,7 @@ export default defineComponent({
 					message: `文件夹重命名失败：${err.message || err}`,
 					timeout: 5000,
 				});
+				return false;
 			}
 		},
 		updateConfirm: async function () {

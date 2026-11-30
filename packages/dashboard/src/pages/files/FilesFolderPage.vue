@@ -21,6 +21,17 @@
           </template>
         </q-input>
         <q-btn
+          v-if="selectedFolder"
+          flat
+          dense
+          icon="drive_file_rename_outline"
+          color="primary"
+          :label="$q.screen.lt.sm ? '重命名' : '重命名此文件夹'"
+          @click="renameCurrentFolder"
+        >
+          <q-tooltip>重命名当前所在文件夹</q-tooltip>
+        </q-btn>
+        <q-btn
           flat
           dense
           icon="link"
@@ -67,9 +78,11 @@
           </template>
 
           <template v-slot:body-cell-name="prop">
-            <td class="flex" style="align-items: center">
-              <q-icon :name="prop.row.icon" size="sm" :color="prop.row.color" class="q-mr-xs" />
-              {{prop.row.name}}
+            <td style="align-items: center">
+              <div class="row items-center">
+                <q-icon :name="prop.row.icon" size="sm" :color="prop.row.color" class="q-mr-xs" />
+                <span class="file-name">{{prop.row.name}}</span>
+              </div>
             </td>
           </template>
 
@@ -86,8 +99,15 @@
           </template>
 
           <template v-slot:body-cell-options="prop">
-            <td class="text-right">
-              <q-btn round flat icon="more_vert" size="sm">
+            <!-- 阻止点击 ⋮ 时冒泡到行，否则会同时触发“打开文件夹” -->
+            <td class="text-right" @click.stop @mousedown.stop @touchstart.stop>
+              <q-btn
+                round
+                flat
+                icon="more_vert"
+                :size="$q.screen.lt.sm ? 'md' : 'sm'"
+                class="row-menu-btn"
+              >
                 <q-menu>
                   <FileContextMenu :prop="prop" @openObject="openObject" @deleteObject="$refs.options.deleteObject" @renameObject="$refs.options.renameObject" @duplicateObject="$refs.options.duplicateObject" @updateMetadataObject="$refs.options.updateMetadataObject" @createShareLink="$refs.shareFile.openCreateShare" />
                 </q-menu>
@@ -369,6 +389,34 @@ export default defineComponent({
 			const file = await apiHandler.headFile(this.selectedBucket, key);
 			this.$refs.preview.openFile(file);
 		},
+		// 手机端行内 ⋮ 容易被行点击吞掉，工具栏提供一个稳定的入口
+		renameCurrentFolder: function () {
+			if (!this.selectedFolder) {
+				return;
+			}
+			const normalized = this.selectedFolder.replace(/\/+$/, "");
+			if (!normalized) {
+				return;
+			}
+			this.$refs.options.renameObject({
+				type: "folder",
+				key: `${normalized}/`,
+				name: normalized.split("/").pop(),
+			});
+		},
+		// 当前所在目录被改名后，跳转到新的路径，避免停留在一个已不存在的目录
+		onFolderRenamed: function (payload) {
+			const current = this.selectedFolder
+				? `${this.selectedFolder.replace(/\/+$/, "")}/`
+				: "";
+			if (current && (current === payload.oldKey || current.startsWith(payload.oldKey))) {
+				const newPath = payload.newKey + current.slice(payload.oldKey.length);
+				this.$router.replace({
+					name: "files-folder",
+					params: { bucket: this.selectedBucket, folder: encode(newPath) },
+				});
+			}
+		},
 	},
 	created() {
 		this.resetAndFetchFiles();
@@ -377,6 +425,7 @@ export default defineComponent({
 		this.$refs.table.sort("name");
 
 		this.$bus.on("fetchFiles", this.resetAndFetchFiles);
+		this.$bus.on("folderRenamed", this.onFolderRenamed);
 
 		if (this.$route.params.file) {
 			this.openPreviewFromKey();
@@ -384,6 +433,7 @@ export default defineComponent({
 	},
 	beforeUnmount() {
 		this.$bus.off("fetchFiles");
+		this.$bus.off("folderRenamed", this.onFolderRenamed);
 	},
 	setup() {
 		return {
@@ -415,6 +465,20 @@ export default defineComponent({
 
 }
 
+.file-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 触摸设备上给 ⋮ 留出更大的可点区域，避免点在行的空白处触发打开文件夹 */
+.row-menu-btn {
+  min-width: 40px;
+  min-height: 40px;
+}
+
 /* Phone layout: stack the toolbar and let long file names wrap instead of
    being squeezed behind the (now hidden) date/size columns. */
 @media (max-width: 599px) {
@@ -438,6 +502,12 @@ export default defineComponent({
   .file-list th:first-of-type {
     white-space: normal;
     word-break: break-all;
+  }
+
+  .file-name {
+    white-space: normal;
+    word-break: break-all;
+    overflow: visible;
   }
 
   .file-list tr {
