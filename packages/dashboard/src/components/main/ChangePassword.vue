@@ -42,6 +42,16 @@
           :disable="loading"
         />
 
+        <q-toggle
+          v-model="alsoDav"
+          label="同时修改 WebDAV 密码"
+          :disable="loading"
+        />
+        <div class="text-caption text-grey-7">
+          开启后会同步修改 dav/wrangler.toml 并重新部署 WebDAV（约 2 分钟），
+          手机/电脑上的 DAV 客户端需要更新为新密码。
+        </div>
+
         <q-input
           v-model="githubToken"
           label="GitHub 令牌"
@@ -100,6 +110,7 @@ export default defineComponent({
 		confirmPassword: "",
 		githubToken: "",
 		hasSavedToken: false,
+		alsoDav: false,
 	}),
 	methods: {
 		open: function () {
@@ -108,6 +119,7 @@ export default defineComponent({
 			this.newPassword = "";
 			this.confirmPassword = "";
 			this.progress = "";
+			this.alsoDav = false;
 			this.githubToken = localStorage.getItem(TOKEN_KEY) || "";
 			this.hasSavedToken = !!this.githubToken;
 			this.dialog = true;
@@ -231,24 +243,29 @@ export default defineComponent({
 				localStorage.setItem(TOKEN_KEY, token);
 				this.hasSavedToken = true;
 
-				// 3. 触发部署
-				this.progress = "已保存新密码，正在重新部署...";
-				const dispatchedAt = Date.now() - 5000;
-				await this.gh(
-					token,
-					"POST",
-					`/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`,
-					{ ref: "main" },
-				);
-
-				const run = await this.waitForRun(token, dispatchedAt);
-				if (!run) {
-					throw new Error("未找到部署任务，请稍后在 Actions 页面确认");
+				// 3. 同步 WebDAV 配置（可选）并触发部署
+				const startedAt = Date.now() - 5000;
+				if (this.alsoDav) {
+					this.progress = "正在更新 WebDAV 配置...";
+					await this.updateDavCredentials(token, username, this.newPassword);
+					this.progress = "已提交，等待页面与 WebDAV 重新部署...";
+				} else {
+					this.progress = "已保存新密码，正在重新部署...";
+					await this.gh(
+						token,
+						"POST",
+						`/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`,
+						{ ref: "main" },
+					);
 				}
 
-				const result = await this.pollRun(token, run.id);
-				if (result !== "success") {
-					throw new Error(`部署失败（${result || "超时"}），请查看 Actions 日志`);
+				const failure = await this.waitForDeploys(
+					token,
+					startedAt,
+					this.alsoDav ? 2 : 1,
+				);
+				if (failure) {
+					throw new Error(`部署未成功（${failure}），请查看 Actions 日志`);
 				}
 
 				this.progress = "部署完成，正在校验新密码...";
@@ -302,38 +319,73 @@ export default defineComponent({
 			}
 			return false;
 		},
-		// 等待 workflow_dispatch 对应的 run 出现（GitHub 需要几秒创建）
-		waitForRun: async function (token, since) {
-			for (let i = 0; i < 10; i++) {
+		// 把新账号密码写入 dav/wrangler.toml；提交到 main 会自动触发两个部署
+		updateDavCredentials: async function (token, username, password) {
+			const path = "dav/wrangler.toml";
+			const info = await this.gh(
+				token,
+				"GET",
+				`/repos/${REPO}/contents/${path}?ref=main`,
+			);
+			const text = this.decodeBase64(info.content);
+			const escapeToml = (value) =>
+				String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+
+			const updated = text
+				.replace(/^USERNAME\s*=\s*".*"\s*$/m, () => `USERNAME = "${escapeToml(username)}"`)
+				.replace(/^PASSWORD\s*=\s*".*"\s*$/m, () => `PASSWORD = "${escapeToml(password)}"`);
+
+			if (updated === text) {
+				throw new Error("dav/wrangler.toml 中未找到账号密码配置");
+			}
+
+			await this.gh(token, "PUT", `/repos/${REPO}/contents/${path}`, {
+				message: "chore(dav): sync WebDAV credentials from dashboard",
+				content: this.encodeBase64(updated),
+				sha: info.sha,
+				branch: "main",
+			});
+		},
+		decodeBase64: function (value) {
+			const binary = atob((value || "").replace(/\s/g, ""));
+			const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+			return new TextDecoder().decode(bytes);
+		},
+		encodeBase64: function (text) {
+			const bytes = new TextEncoder().encode(text);
+			let binary = "";
+			for (const byte of bytes) {
+				binary += String.fromCharCode(byte);
+			}
+			return btoa(binary);
+		},
+		// 等待本次提交/派发的部署全部完成，返回失败描述（全部成功返回 null）
+		waitForDeploys: async function (token, since, expected) {
+			const deadline = Date.now() + 8 * 60 * 1000;
+			while (Date.now() < deadline) {
 				const data = await this.gh(
 					token,
 					"GET",
-					`/repos/${REPO}/actions/runs?event=workflow_dispatch&per_page=10&branch=main`,
+					`/repos/${REPO}/actions/runs?per_page=30&branch=main`,
 				);
-				const run = (data.workflow_runs || []).find(
-					(item) => new Date(item.created_at).getTime() >= since,
+				const runs = (data.workflow_runs || []).filter(
+					(item) =>
+						["Deploy", "Deploy WebDAV"].includes(item.name) &&
+						new Date(item.created_at).getTime() >= since,
 				);
-				if (run) {
-					return run;
+
+				if (runs.length >= expected && runs.every((item) => item.status === "completed")) {
+					const failed = runs.find((item) => item.conclusion !== "success");
+					return failed ? `${failed.name === "Deploy WebDAV" ? "WebDAV 部署" : "网盘部署"}：${failed.conclusion}` : null;
 				}
-				await new Promise((resolve) => setTimeout(resolve, 3000));
-			}
-			return null;
-		},
-		pollRun: async function (token, runId) {
-			for (let i = 0; i < 40; i++) {
-				const run = await this.gh(
-					token,
-					"GET",
-					`/repos/${REPO}/actions/runs/${runId}`,
-				);
-				if (run.status === "completed") {
-					return run.conclusion;
-				}
-				this.progress = `正在重新部署...（${run.status === "queued" ? "排队中" : "构建中"}）`;
+
+				const done = runs.filter((item) => item.status === "completed").length;
+				this.progress = runs.length
+					? `正在重新部署...（${done}/${runs.length} 完成）`
+					: "正在等待部署任务创建...";
 				await new Promise((resolve) => setTimeout(resolve, 8000));
 			}
-			return null;
+			return "等待超时";
 		},
 	},
 	setup() {
