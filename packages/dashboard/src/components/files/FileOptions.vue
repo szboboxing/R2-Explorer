@@ -309,12 +309,24 @@ export default defineComponent({
 				await apiHandler.createFolder(newFolderKey, this.selectedBucket);
 
 				for (const [index, item] of contents.entries()) {
-					if (item.key && !item.key.endsWith("/")) {
-						await apiHandler.copyObject(
-							this.selectedBucket,
-							item.key,
-							newFolderKey + item.key.slice(oldFolderKey.length),
-						);
+					if (item.key) {
+						const destinationKey =
+							newFolderKey + item.key.slice(oldFolderKey.length);
+						if (item.key.endsWith("/")) {
+							// 子目录标记也搬到新前缀，空子目录不会丢失
+							if (item.key !== oldFolderKey) {
+								await apiHandler.createFolder(
+									destinationKey,
+									this.selectedBucket,
+								);
+							}
+						} else {
+							await apiHandler.copyObject(
+								this.selectedBucket,
+								item.key,
+								destinationKey,
+							);
+						}
 					}
 					notif({ caption: `${Number.parseInt(((index + 1) * 100) / total)}%` });
 				}

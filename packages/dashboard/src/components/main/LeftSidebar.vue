@@ -1,15 +1,15 @@
 <template>
   <div class="q-pa-md" style="height: 100%">
     <div class="flex column" style="height: 100%">
-      <q-btn v-if="mainStore.apiReadonly" color="red" stack class="q-mb-lg" label="Read only" />
-      <q-btn v-else color="green" icon="add" stack class="q-mb-lg" label="New">
+      <q-btn v-if="mainStore.apiReadonly" color="red" stack class="q-mb-lg" label="只读模式" />
+      <q-btn v-else color="green" icon="add" stack class="q-mb-lg" label="新建">
         <q-menu>
           <q-list>
             <q-item clickable v-close-popup @click="$refs.createFile.open()">
               <q-item-section>
                 <q-item-label>
                   <q-icon name="note_add" size="sm" />
-                  New File
+                  新建文件
                 </q-item-label>
               </q-item-section>
             </q-item>
@@ -17,7 +17,7 @@
               <q-item-section>
                 <q-item-label>
                   <q-icon name="create_new_folder" size="sm" />
-                  New Folder
+                  新建文件夹
                 </q-item-label>
               </q-item-section>
             </q-item>
@@ -26,7 +26,7 @@
               <q-item-section>
                 <q-item-label>
                   <q-icon name="upload_file" size="sm" />
-                  Upload Files
+                  上传文件
                 </q-item-label>
               </q-item-section>
             </q-item>
@@ -35,7 +35,7 @@
               <q-item-section>
                 <q-item-label>
                   <q-icon name="folder" size="sm" />
-                  Upload Folders
+                  上传文件夹
                 </q-item-label>
               </q-item-section>
             </q-item>
@@ -43,42 +43,44 @@
         </q-menu>
       </q-btn>
 
-      <q-btn class="q-mb-sm" @click="gotoFiles" color="blue" icon="folder_copy" label="Files" stack />
-      <q-btn v-if="mainStore.config && mainStore.config.emailRouting !== false" class="q-mb-sm" @click="gotoEmail" color="blue" icon="email" label="Email" stack />
+      <q-btn class="q-mb-sm" @click="gotoFiles" color="blue" icon="folder_copy" label="文件" stack />
+      <q-btn v-if="mainStore.config && mainStore.config.emailRouting !== false" class="q-mb-sm" @click="gotoEmail" color="blue" icon="email" label="邮件" stack />
 
-      <q-btn class="q-mb-sm q-mt-auto q-mb-0" @click="infoPopup=true" color="secondary" icon="question_mark"
-             label="Info"
+      <q-btn class="q-mb-sm q-mt-auto q-mb-0" @click="openInfo" color="secondary" icon="question_mark"
+             label="信息"
              stack />
     </div>
   </div>
 
   <q-dialog v-model="infoPopup" persistent no-route-dismiss>
-    <q-card>
+    <q-card style="min-width: 320px; max-width: 90vw">
       <q-card-section>
-        <div class="text-h6">🎉 Thank you for using R2-Explorer! 🚀</div>
+        <div class="text-h6">关于 MyFile 网盘</div>
       </q-card-section>
 
       <q-card-section class="q-pt-none">
-        You are running version <b>{{ mainStore.version }}</b><br>
-        <template v-if="updateAvailable">
-          Latest version is <b>{{latestVersion}}</b>, learn how to <a href="https://r2explorer.com/getting-started/updating-your-project/" target="_blank">update your instance here</a>.<br>
-        </template>
-        <br>
-        <template v-if="mainStore.auth">
-          <b>Authentication</b><br>
-          Method: {{ mainStore.auth.type }}<br>
-          Username: {{ mainStore.auth.username }}
-        </template>
-        <template v-else>
-          Not authenticated
-        </template>
-        <br><br>
-        <b>Server Configuration</b><br>
-        {{ JSON.stringify(mainStore.config, null, 2) }}
+        <div class="q-mb-sm">
+          版本：<b>{{ mainStore.version }}</b>
+        </div>
+        <div v-if="updateAvailable" class="q-mb-sm text-orange">
+          有新版本 <b>{{ latestVersion }}</b>，
+          <a href="https://r2explorer.com/getting-started/updating-your-project/" target="_blank">查看更新方法</a>
+        </div>
+        <div class="q-mb-sm">
+          当前账号：<b>{{ accountName || "未登录" }}</b>
+          <span class="text-grey-7">（{{ authTypeLabel }}）</span>
+        </div>
+        <div class="q-mb-sm row items-center no-wrap">
+          <span class="q-mr-xs">已用空间：</span>
+          <b v-if="!storageLoading && !storageError">{{ storageLabel }}</b>
+          <span v-else>{{ storageLabel }}</span>
+          <q-spinner v-if="storageLoading" size="16px" class="q-ml-sm" />
+        </div>
+        <div class="text-caption text-grey-7">数据存储在你的 Cloudflare R2 账号中。</div>
       </q-card-section>
 
       <q-card-actions align="right">
-        <q-btn flat label="OK" color="primary" v-close-popup />
+        <q-btn flat label="关闭" color="primary" v-close-popup />
       </q-card-actions>
     </q-card>
   </q-dialog>
@@ -90,6 +92,7 @@
 <script>
 import CreateFile from "components/files/CreateFile.vue";
 import CreateFolder from "components/files/CreateFolder.vue";
+import { apiHandler, bytesToSize } from "src/appUtils";
 import { useMainStore } from "stores/main-store";
 import { defineComponent } from "vue";
 
@@ -99,9 +102,57 @@ export default defineComponent({
 		infoPopup: false,
 		updateAvailable: false,
 		latestVersion: "",
+		storageSize: null,
+		storageCount: 0,
+		storageLoading: false,
+		storageError: false,
 	}),
 	components: { CreateFolder, CreateFile },
 	methods: {
+		openInfo: function () {
+			this.infoPopup = true;
+			this.loadStorage();
+		},
+		// R2 没有直接返回桶大小的接口，遍历对象累加 size 得到已用空间
+		loadStorage: async function () {
+			if (!this.selectedBucket) {
+				return;
+			}
+			this.storageLoading = true;
+			this.storageError = false;
+			try {
+				let size = 0;
+				let count = 0;
+				let cursor = null;
+				do {
+					const response = await apiHandler.listObjects(
+						this.selectedBucket,
+						"",
+						"",
+						cursor,
+					);
+					for (const object of response.data.objects || []) {
+						// 过滤系统内部数据（分享链接、邮件等）与目录占位对象
+						if (
+							object.key.startsWith(".r2-explorer/") ||
+							object.key.endsWith("/")
+						) {
+							continue;
+						}
+						size += object.size || 0;
+						count += 1;
+					}
+					cursor = response.data.truncated ? response.data.cursor : null;
+				} while (cursor);
+
+				this.storageSize = size;
+				this.storageCount = count;
+			} catch (err) {
+				console.warn("无法获取空间占用", err);
+				this.storageError = true;
+			}
+			this.storageLoading = false;
+		},
 		gotoEmail: function () {
 			if (this.selectedApp !== "email") this.changeApp("email");
 		},
@@ -134,6 +185,32 @@ export default defineComponent({
 		},
 	},
 	computed: {
+		accountName: function () {
+			const auth = this.mainStore.auth || {};
+			return auth.username || auth.email || "";
+		},
+		authTypeLabel: function () {
+			const type = (this.mainStore.auth || {}).type;
+			if (type === "basic") {
+				return "基本认证";
+			}
+			if (type === "cloudflare-access") {
+				return "Cloudflare Access";
+			}
+			return type || "未认证";
+		},
+		storageLabel: function () {
+			if (this.storageLoading) {
+				return "统计中...";
+			}
+			if (this.storageError) {
+				return "获取失败";
+			}
+			if (this.storageSize === null) {
+				return "—";
+			}
+			return `${bytesToSize(this.storageSize)}（${this.storageCount} 个文件）`;
+		},
 		selectedBucket: function () {
 			return this.$route.params.bucket;
 		},
