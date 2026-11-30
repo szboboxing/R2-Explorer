@@ -46,7 +46,10 @@
       <q-btn class="q-mb-sm" @click="gotoFiles" color="blue" icon="folder_copy" label="文件" stack />
       <q-btn v-if="mainStore.config && mainStore.config.emailRouting !== false" class="q-mb-sm" @click="gotoEmail" color="blue" icon="email" label="邮件" stack />
 
-      <q-btn class="q-mb-sm q-mt-auto q-mb-0" @click="openInfo" color="secondary" icon="question_mark"
+      <q-btn class="q-mb-sm q-mt-auto q-mb-0" @click="$refs.changePassword.open()" color="secondary" icon="key"
+             label="修改密码"
+             stack />
+      <q-btn class="q-mb-sm" @click="openInfo" color="secondary" icon="question_mark"
              label="信息"
              stack />
     </div>
@@ -87,10 +90,12 @@
 
   <create-folder ref="createFolder" />
   <create-file ref="createFile" />
+  <change-password ref="changePassword" />
 </template>
 
 <script>
 import CreateFile from "components/files/CreateFile.vue";
+import ChangePassword from "components/main/ChangePassword.vue";
 import CreateFolder from "components/files/CreateFolder.vue";
 import { apiHandler, bytesToSize } from "src/appUtils";
 import { useMainStore } from "stores/main-store";
@@ -107,7 +112,7 @@ export default defineComponent({
 		storageLoading: false,
 		storageError: false,
 	}),
-	components: { CreateFolder, CreateFile },
+	components: { CreateFolder, CreateFile, ChangePassword },
 	methods: {
 		openInfo: function () {
 			this.infoPopup = true;
