@@ -58,6 +58,7 @@
           table-class="file-list"
           @row-dblclick="openRowClick"
           @row-click="openRowDlbClick"
+          @contextmenu.capture="markContextMenu"
         >
 
           <template v-slot:loading>
@@ -162,6 +163,7 @@ export default defineComponent({
 		cursor: null,
 		hasMore: true,
 		searchQuery: "",
+		menuOpenedAt: 0,
 		columns: [
 			{
 				name: "name",
@@ -278,11 +280,25 @@ export default defineComponent({
 	methods: {
 		openRowClick: function (evt, row, index) {
 			evt.preventDefault();
+			if (this.isJustAfterContextMenu()) {
+				return;
+			}
 			this.openObject(row);
 		},
 		openRowDlbClick: function (evt, row, index) {
 			evt.preventDefault();
+			// 手机长按触发右键菜单后，松手还会产生一次 click；忽略它，
+			// 否则会弹出文件详情盖住重命名对话框，看起来像“改名没反应”。
+			if (this.isJustAfterContextMenu()) {
+				return;
+			}
 			this.$bus.emit("openFileDetails", row);
+		},
+		markContextMenu: function () {
+			this.menuOpenedAt = Date.now();
+		},
+		isJustAfterContextMenu: function () {
+			return this.menuOpenedAt > 0 && Date.now() - this.menuOpenedAt < 1200;
 		},
 		breadcrumbsClick: function (obj) {
 			this.$router.push({
