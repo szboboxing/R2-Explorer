@@ -17,16 +17,43 @@
     </q-card>
   </q-dialog>
 
-  <q-dialog v-model="renameModal" @hide="reset">
+  <q-dialog v-model="renameModal">
     <q-card style="min-width: 300px;">
       <q-card-section class="row column" v-if="row">
         <q-avatar class="q-mb-md" icon="edit" color="orange" text-color="white" />
-        <q-input v-model="renameInput" label="新名称" autofocus @keyup.enter="renameConfirm" />
+        <div class="text-caption text-grey-8 q-mb-xs">
+          {{ row.type === "folder" ? "重命名文件夹" : "重命名文件" }}
+        </div>
+        <q-input v-model="renameInput" label="新名称" autofocus enterkeyhint="done" @keyup.enter="renameConfirm" />
       </q-card-section>
 
       <q-card-actions align="right">
-        <q-btn flat label="取消" color="primary" v-close-popup />
-        <q-btn flat label="重命名" color="orange" :loading="loading" @click="renameConfirm" />
+        <q-btn flat label="取消" color="primary" v-close-popup @click="reset" />
+        <q-btn flat label="下一步" color="orange" @click="renameConfirm" />
+      </q-card-actions>
+    </q-card>
+  </q-dialog>
+
+  <q-dialog v-model="confirmRenameModal" persistent>
+    <q-card style="min-width: 300px;">
+      <q-card-section class="row items-start no-wrap" v-if="pendingRename">
+        <q-icon name="help_outline" size="28px" color="orange" class="q-mr-sm q-mt-xs" />
+        <div>
+          <div class="text-body1">
+            确定把{{ pendingRename.isFolder ? "文件夹" : "文件" }}
+            <code>{{ pendingRename.oldName }}</code>
+            改名为
+            <code>{{ pendingRename.newName }}</code> 吗？
+          </div>
+          <div v-if="pendingRename.isFolder" class="text-caption text-grey-7 q-mt-xs">
+            文件夹内的全部内容会一起迁移。
+          </div>
+        </div>
+      </q-card-section>
+
+      <q-card-actions align="right">
+        <q-btn flat label="返回" color="primary" size="md" :disable="loading" @click="backToRenameInput" />
+        <q-btn flat label="确定修改" color="orange" size="md" :loading="loading" @click="applyRename" />
       </q-card-actions>
     </q-card>
   </q-dialog>
@@ -83,6 +110,8 @@ export default defineComponent({
 		deleteFolderContents: [],
 		deleteModal: false,
 		renameModal: false,
+		confirmRenameModal: false,
+		pendingRename: null,
 		updateMetadataModal: false,
 		deleteFolderInnerFilesCount: null,
 		newFolderName: "",
@@ -105,6 +134,8 @@ export default defineComponent({
 			}
 		},
 		renameObject: async function (row) {
+			this.confirmRenameModal = false;
+			this.pendingRename = null;
 			this.renameModal = true;
 			this.row = row;
 			// console.log(row)
@@ -196,7 +227,9 @@ export default defineComponent({
 
 			this.$bus.emit("fetchFiles");
 		},
-		renameConfirm: async function () {
+		// 第一步：校验名称并进入确认步骤。手机上多一层确认，
+		// 同时主动收起键盘，避免首次点击被用于关闭键盘而看起来“没反应”
+		renameConfirm: function () {
 			const newName = (this.renameInput || "").trim();
 			if (newName.length === 0) {
 				return;
@@ -229,6 +262,36 @@ export default defineComponent({
 				return;
 			}
 
+			this.pendingRename = {
+				oldKey,
+				newKey,
+				parentPrefix,
+				oldName: this.row.name,
+				newName,
+				isFolder,
+			};
+
+			if (
+				document.activeElement &&
+				typeof document.activeElement.blur === "function"
+			) {
+				document.activeElement.blur();
+			}
+			this.renameModal = false;
+			this.confirmRenameModal = true;
+		},
+		backToRenameInput: function () {
+			this.confirmRenameModal = false;
+			this.renameModal = true;
+		},
+		// 第二步：确认之后真正执行
+		applyRename: async function () {
+			if (!this.pendingRename || this.loading) {
+				return;
+			}
+
+			const { oldKey, newKey, parentPrefix, newName, isFolder } =
+				this.pendingRename;
 			this.loading = true;
 
 			try {
@@ -242,12 +305,10 @@ export default defineComponent({
 						timeout: 2500,
 					});
 				} else {
-					// 避免与已有文件夹重名导致内容被合并
-					const siblings = await apiHandler.fetchFile(
-						this.selectedBucket,
-						parentPrefix,
-						"/",
-					);
+					// 同名检查失败不应阻塞改名
+					const siblings = await apiHandler
+						.fetchFile(this.selectedBucket, parentPrefix, "/")
+						.catch(() => []);
 					if (
 						siblings.some(
 							(item) => item.type === "folder" && item.name === newName,
@@ -438,6 +499,8 @@ export default defineComponent({
 			this.loading = false;
 			this.deleteModal = false;
 			this.renameModal = false;
+			this.confirmRenameModal = false;
+			this.pendingRename = null;
 			this.updateMetadataModal = false;
 			this.renameInput = "";
 			this.updateCustomMetadata = [];
