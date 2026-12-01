@@ -9,7 +9,7 @@ A private cloud drive on Cloudflare: a Google Drive-like web UI plus a standalon
 | Service | URL | Description |
 | --- | --- | --- |
 | Web UI | https://myfile.chinacn.eu.org | Chinese UI, file management / preview / sharing |
-| WebDAV | https://dav.chinacn.eu.org | Mount from mobile / desktop DAV clients (`admin` / `bbx123321`) |
+| WebDAV | https://dav.chinacn.eu.org | Mount from mobile / desktop DAV clients (`admin` / `bbx******`) |
 
 ## Features
 
@@ -44,7 +44,7 @@ Paste these prompts to an AI assistant (Trae / Claude / Copilot) to perform the 
 > Trigger the Deploy workflow (workflow_dispatch) of szboboxing/R2-Explorer, then verify myfile.chinacn.eu.org is online.
 
 **WebDAV deployment:**
-> The dav/ directory is a standalone WebDAV Worker. Pushing main with changes under dav/** auto-deploys to dav.chinacn.eu.org. Verify folder listing with a curl PROPFIND (admin/bbx123321).
+> The dav/ directory is a standalone WebDAV Worker. Pushing main with changes under dav/** auto-deploys to dav.chinacn.eu.org. Verify folder listing with a curl PROPFIND (admin/bbx******).
 
 **Troubleshooting:**
 > The myfile drive has an issue: [describe]. Code lives in the R2-Explorer repo — frontend packages/dashboard, backend packages/worker, WebDAV in dav/. Fix locally, verify with esbuild/build, push main to trigger auto-deploy, then verify with a browser or curl. Never just change code without verifying.
