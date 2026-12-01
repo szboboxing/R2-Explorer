@@ -72,7 +72,7 @@ curl.exe -s "https://api.github.com/repos/szboboxing/R2-Explorer/actions/runs?pe
 curl.exe -s https://myfile.chinacn.eu.org/ | Select-String 'assets/index\.[a-z0-9]+\.js'
 
 # WebDAV：列根目录应能看到 doc/ 等文件夹
-curl.exe -s -X PROPFIND -u admin:bbx123321 -H "Depth: 1" https://dav.chinacn.eu.org/
+curl.exe -s -X PROPFIND -u admin:bbx****** -H "Depth: 1" https://dav.chinacn.eu.org/
 ```
 
 ## 四、部署提示词模板（复制给 AI 即可用）
@@ -84,7 +84,7 @@ curl.exe -s -X PROPFIND -u admin:bbx123321 -H "Depth: 1" https://dav.chinacn.eu.
 > 触发 szboboxing/R2-Explorer 仓库的 Deploy workflow（workflow_dispatch），部署完成后验证 myfile.chinacn.eu.org 在线。
 
 **WebDAV 部署：**
-> dav/ 目录是独立 WebDAV Worker，push main 且涉及 dav/** 改动会自动部署到 dav.chinacn.eu.org。用 curl PROPFIND（admin/bbx123321）验证文件夹能列出。
+> dav/ 目录是独立 WebDAV Worker，push main 且涉及 dav/** 改动会自动部署到 dav.chinacn.eu.org。用 curl PROPFIND（admin/bbx******）验证文件夹能列出。
 
 **排查问题：**
 > myfile 网盘出现【描述问题】。代码在 R2-Explorer 仓库，前端 packages/dashboard、后端 packages/worker、WebDAV 在 dav/。请先本地改代码，esbuild/构建验证通过后推送 main 触发自动部署，再用浏览器或 curl 实测验证，不要只改代码不验证。
