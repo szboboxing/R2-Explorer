@@ -9,7 +9,7 @@ bucket_name = "myfile"
 
 [vars]
 USERNAME = "admin"
-PASSWORD = "bbx123321"
+PASSWORD = "admin123321"
 
 [[routes]]
 pattern = "dav.chinacn.eu.org"

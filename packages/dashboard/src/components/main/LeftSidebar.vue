@@ -95,7 +95,7 @@
 
 <script>
 import CreateFile from "components/files/CreateFile.vue";
-import ChangePassword from "components/main/ChangePassword.vue";
+import ChangePassword, { DEFAULT_PASSWORD } from "components/main/ChangePassword.vue";
 import CreateFolder from "components/files/CreateFolder.vue";
 import { apiHandler, bytesToSize } from "src/appUtils";
 import { useMainStore } from "stores/main-store";
@@ -114,6 +114,27 @@ export default defineComponent({
 	}),
 	components: { CreateFolder, CreateFile, ChangePassword },
 	methods: {
+		// 仍使用默认密码登录时，强制弹出修改密码（不可取消）
+		checkDefaultPassword: function () {
+			const token =
+				sessionStorage.getItem("r2_explorer_session_token") ||
+				localStorage.getItem("r2_explorer_session_token");
+			if (!token) {
+				return;
+			}
+			try {
+				const decoded = atob(token);
+				const separator = decoded.indexOf(":");
+				if (separator === -1) {
+					return;
+				}
+				if (decoded.slice(separator + 1) === DEFAULT_PASSWORD) {
+					this.$refs.changePassword.open(true);
+				}
+			} catch {
+				// token 解码失败时忽略，不影响正常登录
+			}
+		},
 		openInfo: function () {
 			this.infoPopup = true;
 			this.loadStorage();
@@ -224,21 +245,27 @@ export default defineComponent({
 		},
 	},
 	async mounted() {
-		const resp = await fetch(
-			"https://api.github.com/repos/G4brym/R2-Explorer/releases/latest",
-		);
-		if (!resp.ok) {
-			console.log("Unable to retrieve latest r2-explorer updates :(");
-			console.log(
-				"Manually check them here: https://github.com/G4brym/R2-Explorer/releases",
+		this.checkDefaultPassword();
+
+		try {
+			const resp = await fetch(
+				"https://api.github.com/repos/G4brym/R2-Explorer/releases/latest",
 			);
-		} else {
-			const parsed = await resp.json();
-			const latestVersion = parsed.tag_name.replace("v", "");
-			if (this.isUpdateAvailable(this.mainStore.version, latestVersion)) {
-				this.latestVersion = latestVersion;
-				this.updateAvailable = true;
+			if (!resp.ok) {
+				console.log("Unable to retrieve latest r2-explorer updates :(");
+				console.log(
+					"Manually check them here: https://github.com/G4brym/R2-Explorer/releases",
+				);
+			} else {
+				const parsed = await resp.json();
+				const latestVersion = parsed.tag_name.replace("v", "");
+				if (this.isUpdateAvailable(this.mainStore.version, latestVersion)) {
+					this.latestVersion = latestVersion;
+					this.updateAvailable = true;
+				}
 			}
+		} catch {
+			// 版本检查失败不影响使用
 		}
 	},
 	setup() {

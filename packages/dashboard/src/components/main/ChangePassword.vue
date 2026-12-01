@@ -3,7 +3,17 @@
     <q-card style="min-width: 360px; max-width: 92vw">
       <q-card-section class="row items-center no-wrap">
         <q-icon name="key" size="24px" class="q-mr-sm" />
-        <div class="text-h6">修改账号密码</div>
+        <div class="text-h6">{{ forced ? "首次登录：请修改默认密码" : "修改账号密码" }}</div>
+      </q-card-section>
+
+      <q-card-section v-if="forced" class="q-pt-none">
+        <q-banner class="bg-orange-2 text-orange-10" rounded dense>
+          <template v-slot:avatar>
+            <q-icon name="warning" color="orange-10" />
+          </template>
+          检测到当前正在使用<b>默认密码</b>，存在安全风险。为保障数据安全，
+          <b>必须修改密码后才能继续使用</b>（同时建议勾选下方 WebDAV 同步修改）。
+        </q-banner>
       </q-card-section>
 
       <q-card-section class="q-pt-none q-gutter-sm">
@@ -80,7 +90,7 @@
       </q-card-section>
 
       <q-card-actions align="right">
-        <q-btn flat label="取消" color="primary" :disable="loading" v-close-popup />
+        <q-btn v-if="!forced" flat label="取消" color="primary" :disable="loading" v-close-popup />
         <q-btn flat label="确认修改" color="orange" :loading="loading" @click="submit" />
       </q-card-actions>
     </q-card>
@@ -97,6 +107,8 @@ const REPO = "szboboxing/R2-Explorer";
 const CONFIG_VARIABLE = "R2EXPLORER_CONFIG";
 const WORKFLOW = "deploy.yml";
 const TOKEN_KEY = "myfile_github_token";
+// 出厂默认密码；用它登录时会被强制要求修改（LeftSidebar 中检测）
+export const DEFAULT_PASSWORD = "admin123321";
 
 export default defineComponent({
 	name: "ChangePassword",
@@ -111,15 +123,17 @@ export default defineComponent({
 		githubToken: "",
 		hasSavedToken: false,
 		alsoDav: false,
+		forced: false,
 	}),
 	methods: {
-		open: function () {
+		open: function (force = false) {
+			this.forced = force;
 			this.username = this.mainStore.auth?.username || "";
-			this.currentPassword = "";
+			this.currentPassword = force ? DEFAULT_PASSWORD : "";
 			this.newPassword = "";
 			this.confirmPassword = "";
 			this.progress = "";
-			this.alsoDav = false;
+			this.alsoDav = force;
 			this.githubToken = localStorage.getItem(TOKEN_KEY) || "";
 			this.hasSavedToken = !!this.githubToken;
 			this.dialog = true;
@@ -173,6 +187,9 @@ export default defineComponent({
 			}
 			if (this.newPassword === this.currentPassword) {
 				return this.notify("新密码不能与当前密码相同");
+			}
+			if (this.newPassword === DEFAULT_PASSWORD) {
+				return this.notify("不能继续使用默认密码，请设置一个新密码");
 			}
 			if (!token) {
 				return this.notify("请填写 GitHub 令牌");
