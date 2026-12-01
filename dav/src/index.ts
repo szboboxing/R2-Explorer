@@ -17,6 +17,9 @@ export interface Env {
 	// Variables defined in the "Environment Variables" section of the Wrangler CLI or dashboard
 	USERNAME: string;
 	PASSWORD: string;
+
+	// 由 GitHub Actions 写入的 Worker Secret，用于代持修改网页登录密码
+	GITHUB_ADMIN_TOKEN?: string;
 }
 
 async function* listAll(bucket: R2Bucket, prefix: string, isRecursive: boolean = false) {
@@ -1701,13 +1704,221 @@ function is_authorized(authorization_header: string, username: string, password:
 	return timingSafeEqual(header, expected);
 }
 
+// ---------------------------------------------------------------------------
+// 账号密码热更新（存 R2，改密后无需重新部署 WebDAV）
+// ---------------------------------------------------------------------------
+
+const AUTH_OBJECT_KEY = '.r2-explorer/dav-auth.json';
+const CREDENTIALS_TTL = 60 * 1000;
+const ADMIN_PASSWORD_PATH = '/_admin/password';
+const GITHUB_REPO = 'szboboxing/R2-Explorer';
+const GITHUB_VARIABLE = 'R2EXPLORER_CONFIG';
+const DEPLOY_WORKFLOW = 'deploy.yml';
+
+type Credentials = { at: number; username: string; password: string };
+let credentialsCache: Credentials | null = null;
+
+// 优先读取 R2 中的覆盖配置，读不到时回退到 wrangler.toml 的环境变量
+async function loadCredentials(env: Env): Promise<Credentials> {
+	if (credentialsCache && Date.now() - credentialsCache.at < CREDENTIALS_TTL) {
+		return credentialsCache;
+	}
+
+	let username = env.USERNAME;
+	let password = env.PASSWORD;
+
+	try {
+		const object = await env.bucket.get(AUTH_OBJECT_KEY);
+		if (object) {
+			const data = await object.json<{ username?: string; password?: string }>();
+			if (data && data.username && data.password) {
+				username = data.username;
+				password = data.password;
+			}
+		}
+	} catch {
+		// 读取失败时回退到环境变量
+	}
+
+	credentialsCache = { at: Date.now(), username, password };
+	return credentialsCache;
+}
+
+function corsHeaders(request: Request): Headers {
+	const headers = new Headers();
+	headers.set('Access-Control-Allow-Origin', request.headers.get('Origin') ?? '*');
+	headers.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
+	headers.set('Access-Control-Allow-Headers', 'authorization, content-type');
+	headers.set('Access-Control-Max-Age', '86400');
+	return headers;
+}
+
+function jsonResponse(payload: unknown, status: number, request: Request): Response {
+	const headers = corsHeaders(request);
+	headers.set('Content-Type', 'application/json; charset=utf-8');
+	return new Response(JSON.stringify(payload), { status, headers });
+}
+
+async function githubRequest(
+	env: Env,
+	method: string,
+	path: string,
+	payload?: unknown,
+): Promise<any> {
+	const response = await fetch(`https://api.github.com${path}`, {
+		method,
+		headers: {
+			Authorization: `Bearer ${env.GITHUB_ADMIN_TOKEN}`,
+			Accept: 'application/vnd.github+json',
+			'Content-Type': 'application/json',
+			'X-GitHub-Api-Version': '2022-11-28',
+			'User-Agent': 'myfile-webdav',
+		},
+		body: payload ? JSON.stringify(payload) : undefined,
+	});
+
+	if (!response.ok) {
+		const text = (await response.text()).slice(0, 200);
+		throw new Error(`${method} ${path} -> ${response.status} ${text}`);
+	}
+	if (response.status === 204) {
+		return null;
+	}
+	return response.json();
+}
+
+// 更新仓库变量里的账号密码，并触发网盘重新部署
+async function updateWebCredentials(env: Env, username: string, password: string) {
+	const variable = await githubRequest(
+		env,
+		'GET',
+		`/repos/${GITHUB_REPO}/actions/variables/${GITHUB_VARIABLE}`,
+	);
+
+	let config: any;
+	try {
+		config = JSON.parse(variable.value);
+	} catch {
+		throw new Error('配置变量格式无法解析，请手动修改');
+	}
+
+	const apply = (entry: { username: string; password: string }) => {
+		entry.username = username;
+		entry.password = password;
+	};
+
+	if (Array.isArray(config.basicAuth)) {
+		const entry =
+			config.basicAuth.find((item: any) => item.username === username) ??
+			config.basicAuth[0];
+		if (!entry) {
+			throw new Error('配置中未找到可用账号');
+		}
+		apply(entry);
+	} else if (config.basicAuth) {
+		apply(config.basicAuth);
+	} else {
+		config.basicAuth = { username, password };
+	}
+
+	await githubRequest(env, 'PATCH', `/repos/${GITHUB_REPO}/actions/variables/${GITHUB_VARIABLE}`, {
+		name: GITHUB_VARIABLE,
+		value: JSON.stringify(config),
+	});
+
+	await githubRequest(
+		env,
+		'POST',
+		`/repos/${GITHUB_REPO}/actions/workflows/${DEPLOY_WORKFLOW}/dispatches`,
+		{ ref: 'main' },
+	);
+}
+
+// POST /_admin/password
+// 由网盘前端调用：用当前密码认证，改网页密码（GitHub 变量 + 重新部署），
+// 需要时把 WebDAV 密码写入 R2 立刻生效。浏览器因此不需要 GitHub 令牌。
+async function handlePasswordChange(
+	request: Request,
+	env: Env,
+	credentials: Credentials,
+): Promise<Response> {
+	if (!is_authorized(request.headers.get('Authorization') ?? '', credentials.username, credentials.password)) {
+		return jsonResponse({ ok: false, error: '当前密码不正确' }, 401, request);
+	}
+
+	let body: any;
+	try {
+		body = await request.json();
+	} catch {
+		return jsonResponse({ ok: false, error: '请求格式错误' }, 400, request);
+	}
+
+	const username = String(body?.username ?? '').trim();
+	const newPassword = String(body?.newPassword ?? '');
+	const alsoDav = body?.alsoDav === true;
+
+	if (!username) {
+		return jsonResponse({ ok: false, error: '请填写用户名' }, 400, request);
+	}
+	if (newPassword.length < 6) {
+		return jsonResponse({ ok: false, error: '新密码至少 6 位' }, 400, request);
+	}
+	if (newPassword === credentials.password) {
+		return jsonResponse({ ok: false, error: '新密码不能与当前密码相同' }, 400, request);
+	}
+	if (!env.GITHUB_ADMIN_TOKEN) {
+		return jsonResponse(
+			{ ok: false, error: '服务器未配置 GitHub 令牌，无法修改网页密码' },
+			500,
+			request,
+		);
+	}
+
+	try {
+		await updateWebCredentials(env, username, newPassword);
+	} catch (err) {
+		return jsonResponse(
+			{ ok: false, error: `更新网页密码失败：${(err as Error).message}` },
+			502,
+			request,
+		);
+	}
+
+	let davUpdated = false;
+	if (alsoDav) {
+		await env.bucket.put(
+			AUTH_OBJECT_KEY,
+			JSON.stringify({ username, password: newPassword }),
+			{ httpMetadata: { contentType: 'application/json' } },
+		);
+		credentialsCache = null;
+		davUpdated = true;
+	}
+
+	return jsonResponse({ ok: true, davUpdated }, 200, request);
+}
+
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const { bucket } = env;
+		const url = new URL(request.url);
+
+		// 改密接口（前端跨域调用，单独处理 CORS 与认证）
+		if (url.pathname === ADMIN_PASSWORD_PATH) {
+			if (request.method === 'OPTIONS') {
+				return new Response(null, { status: 204, headers: corsHeaders(request) });
+			}
+			if (request.method !== 'POST') {
+				return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405, request);
+			}
+			return handlePasswordChange(request, env, await loadCredentials(env));
+		}
+
+		const credentials = await loadCredentials(env);
 
 		if (
 			request.method !== 'OPTIONS' &&
-			!is_authorized(request.headers.get('Authorization') ?? '', env.USERNAME, env.PASSWORD)
+			!is_authorized(request.headers.get('Authorization') ?? '', credentials.username, credentials.password)
 		) {
 			return new Response('Unauthorized', {
 				status: 401,
