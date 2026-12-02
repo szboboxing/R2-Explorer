@@ -32,11 +32,30 @@
       </q-list>
     </q-menu>
   </q-btn>
-  <div v-if="accountName" class="row items-center no-wrap q-mr-xs">
-    <q-icon name="account_circle" size="22px">
-      <q-tooltip>当前登录账号：{{ accountName }}</q-tooltip>
-    </q-icon>
+  <div v-if="accountName" class="row items-center no-wrap q-mr-xs account-chip" style="cursor: pointer">
+    <q-icon name="account_circle" size="22px" />
     <span class="text-caption q-ml-xs gt-xs ellipsis" style="max-width: 140px">{{ accountName }}</span>
+    <q-menu>
+      <q-list style="min-width: 190px">
+        <q-item-label header>当前账号：{{ accountName }}</q-item-label>
+        <q-item clickable v-close-popup @click="relogin">
+          <q-item-section avatar>
+            <q-icon name="refresh" />
+          </q-item-section>
+          <q-item-section>
+            <q-item-label>重新登录</q-item-label>
+            <q-item-label caption>刷新页面并重新输入密码</q-item-label>
+          </q-item-section>
+        </q-item>
+        <q-separator />
+        <q-item clickable v-close-popup @click="logout">
+          <q-item-section avatar>
+            <q-icon name="logout" color="negative" />
+          </q-item-section>
+          <q-item-section class="text-negative">退出账号</q-item-section>
+        </q-item>
+      </q-list>
+    </q-menu>
   </div>
   <div v-if="mainStore.buckets.length > 1">
     <bucket-picker/>
@@ -45,12 +64,15 @@
 
 <script>
 import BucketPicker from "components/main/BucketPicker.vue";
+import { api } from "boot/axios";
 import { useQuasar } from "quasar";
+import { useAuthStore } from "stores/auth-store";
 import { useMainStore } from "stores/main-store";
 import { defineComponent } from "vue";
 
 // 与 App.vue 中启动时读取的主题存储 key 保持一致
 const THEME_KEY = "myfile_theme";
+const SESSION_KEY = "r2_explorer_session_token";
 
 function readTheme() {
 	const saved = localStorage.getItem(THEME_KEY);
@@ -86,10 +108,22 @@ export default defineComponent({
 			localStorage.setItem(THEME_KEY, mode);
 			this.q.dark.set(mode === "auto" ? "auto" : mode === "dark");
 		},
+		logout: async function () {
+			await this.authStore.LogOut(this.$router);
+			delete api.defaults.headers.common.Authorization;
+			this.q.notify({ message: "已退出登录", type: "positive", timeout: 3000 });
+		},
+		// 重新登录：清掉登录状态后刷新整页，重新回到登录页输入密码
+		relogin: function () {
+			localStorage.removeItem(SESSION_KEY);
+			sessionStorage.removeItem(SESSION_KEY);
+			delete api.defaults.headers.common.Authorization;
+			window.location.reload();
+		},
 	},
 	setup() {
 		const mainStore = useMainStore();
-		return { mainStore, q: useQuasar() };
+		return { mainStore, authStore: useAuthStore(), q: useQuasar() };
 	},
 });
 </script>
